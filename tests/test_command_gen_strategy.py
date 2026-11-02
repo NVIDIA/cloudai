@@ -38,10 +38,10 @@ class MyCmdGen(CommandGenStrategy):
 @pytest.fixture
 def test_run() -> TestRun:
     return TestRun(
-        name="test_a",
-        num_nodes=1,
+        test_definition=TestDefinition(
+            name="n", description="d", test_template_name="tt", cmd_args=CmdArgs(), id="test_a", num_nodes=1
+        ),
         nodes=["node1"],
-        test=TestDefinition(name="n", description="d", test_template_name="tt", cmd_args=CmdArgs()),
     )
 
 
