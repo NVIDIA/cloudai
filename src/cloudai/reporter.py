@@ -278,7 +278,7 @@ class DSEReporter(Reporter):
                 logging.warning("No trajectory file found for %s in %s", tr.name, tr_root)
                 continue
 
-            records = trajectory.records()
+            records = sorted(trajectory.records(), key=lambda record: record.step)
             rewards = lazy_imports.lazy.pd.Series([record.get("reward", interpretation="column") for record in records])
             best_step = lazy_imports.lazy.pd.Series([record.step for record in records]).loc[rewards.idxmax()]
             best_step_details = tr_root / f"{best_step}" / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME
