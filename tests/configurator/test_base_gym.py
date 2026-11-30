@@ -28,6 +28,8 @@ class _StepOnlyEnv(BaseGym):
     def __init__(self) -> None:
         super().__init__()
         self.actions: list[dict[str, Any]] = []
+        self.observation = [0.0]
+        self.env_params = {"value": [0.0]}
 
     def define_action_space(self) -> dict[str, Any]:
         return {}
@@ -43,7 +45,9 @@ class _StepOnlyEnv(BaseGym):
         self.actions.append(action)
         rejected = len(self.actions) % 2 == 0
         value = -1.0 if rejected else float(len(self.actions))
-        return [value], value, rejected, {}
+        self.observation[0] = value
+        self.env_params["value"][0] = value
+        return self.observation, value, rejected, {"env_params": self.env_params}
 
     def render(self, mode: str = "human") -> None:
         del mode
@@ -67,6 +71,8 @@ def test_step_only_environment_batch_fallback():
         (3, "completed", 2, 3.0),
     ]
     assert [t.action for t in trials] == [{"x": [i]} for i in range(1, 4)]
+    assert [t.observation for t in trials] == [[1.0], [-1.0], [3.0]]
+    assert [t.env_params for t in trials] == [{"value": [value]} for value in (1.0, -1.0, 3.0)]
     assert env.evaluate_batch([(4, {"x": 4})], max_steps=2) == []
 
 
