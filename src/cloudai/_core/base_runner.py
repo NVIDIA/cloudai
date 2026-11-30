@@ -73,6 +73,7 @@ class BaseRunner(ABC):
         self.monitor_interval = system.monitor_interval
         self.jobs: List[BaseJob] = []
         self.testrun_to_job_map: Dict[TestRun, BaseJob] = {}
+        self._submitted_test_names: set[str] = set()
         logging.debug(f"{self.__class__.__name__} initialized")
         self.shutting_down = False
         output_path = self.scenario_root.absolute()
@@ -177,6 +178,7 @@ class BaseRunner(ABC):
         job = self._submit_test(tr)
         self.jobs.append(job)
         self.testrun_to_job_map[tr] = job
+        self._submitted_test_names.add(tr.name)
         self.update_run_output(job)
         if self.shutting_down:
             # The shutdown arrived while the job was being submitted and could not see it.
@@ -265,7 +267,7 @@ class BaseRunner(ABC):
         """Whether a test not submitted yet waits for this test run to start."""
         for tr in self.test_scenario.test_runs:
             dep = tr.dependencies.get("start_post_init")
-            if dep is not None and dep.test_run == started_test_run and tr not in self.testrun_to_job_map:
+            if dep is not None and dep.test_run == started_test_run and tr.name not in self._submitted_test_names:
                 return True
         return False
 
@@ -277,7 +279,7 @@ class BaseRunner(ABC):
             started_test_run (TestRun): The test that has just started.
         """
         for tr in self.test_scenario.test_runs:
-            if tr not in self.testrun_to_job_map:
+            if tr.name not in self._submitted_test_names:
                 for dep_type, dep in tr.dependencies.items():
                     if (dep_type == "start_post_init") and (dep.test_run == started_test_run):
                         self.delayed_submit_test(tr)

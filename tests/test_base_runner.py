@@ -305,21 +305,35 @@ class TestMonitorJobs:
         assert runner.submitted_trs == [tr_main] * 3
         assert runner.jobs == []
 
-    def test_start_post_init_dependent_with_iterations_is_submitted_once_per_iteration(
-        self, runner: MyRunner, tr_main: TestRun
+    @pytest.mark.parametrize("source_finishes_with_dependent", [True, False])
+    def test_completed_start_post_init_dependent_is_not_resubmitted(
+        self, run_mode: MyRunner, tr_main: TestRun, source_finishes_with_dependent: bool
     ):
         tr_main.iterations = 2
         tr_dep = deepcopy(tr_main)
         tr_dep.name = "dependent"
         tr_dep.dependencies = {"start_post_init": TestDependency(tr_main)}
-        runner.test_scenario.test_runs.append(tr_dep)
+        run_mode.test_scenario.test_runs.append(tr_dep)
 
-        runner.run()
+        completions = [set(), {"dependent"}, {tr_main.name}, {"dependent"}]
+        if source_finishes_with_dependent:
+            completions[-1].add(tr_main.name)
+        else:
+            completions.extend([set(), {tr_main.name}])
+        run_mode.submit_test(tr_main)
+        with patch.object(SlurmSystem, "is_job_running", return_value=True):
+            for finished in completions:
+                with patch.object(
+                    SlurmSystem,
+                    "is_job_completed",
+                    side_effect=lambda job, finished=finished: job.test_run.name in finished,
+                ):
+                    run_mode.monitor_jobs()
 
-        assert [tr.name for tr in runner.submitted_trs].count("dependent") == 2
-        assert [tr.name for tr in runner.submitted_trs].count(tr_main.name) == 2
-        assert runner.jobs == []
-        assert runner.testrun_to_job_map == {}
+        assert [tr.name for tr in run_mode.submitted_trs].count("dependent") == 2
+        assert [tr.name for tr in run_mode.submitted_trs].count(tr_main.name) == 2
+        assert run_mode.jobs == []
+        assert run_mode.testrun_to_job_map == {}
 
     def test_end_post_comp_dependent_finishing_with_its_source_is_not_iterated_again(
         self, runner: MyRunner, tr_main: TestRun
