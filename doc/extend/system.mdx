@@ -22,6 +22,18 @@ execution. Identify the system model, runner, installer, and workload execution 
 Import shared interfaces from `cloudai.core` and respect the core's dependency boundaries.
 An execution backend and a workload adapter solve different parts of the task; verify both together.
 
+<Anchor id="separate-polling-from-scenario-policy" />
+
+## Separate polling from scenario policy
+
+Implement `_submit_test` to return a `BaseJob` or raise `JobSubmissionError`, both available through `cloudai.core`.
+Callers use `submit_test` to track submitted jobs and publish their initial output.
+
+`poll_jobs` checks tracked jobs and yields completed `(job, status)` pairs after updating their output and removing
+them from tracking. It also handles start dependencies. `monitor_jobs` applies ordinary scenario policy to these
+results: failure handling, iterations, and completion dependencies. A custom evaluation loop can consume `poll_jobs`
+without advancing ordinary scenario iterations. `shutdown` requests cancellation and prevents further submissions.
+
 <Anchor id="verify-behavior" />
 
 ## Verify behavior

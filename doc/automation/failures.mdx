@@ -24,7 +24,7 @@ See [Read results and generate reports](/reporting) for the record structure and
 ## Distinguish failures
 
 Configuration and setup errors raise exceptions. Workload failures appear in the returned experiment's status.
-A job submission failure can raise `SystemExit(1)`; handle it separately when embedding CloudAI in a long-lived application.
+Job submission failures raise `JobSubmissionError` from `cloudai.core`; the runner requests cancellation of tracked jobs before propagating the error.
 Missing metrics need investigation even when a process completed. Store logs and the generated configuration so
 another process or person can diagnose the cause.
 
