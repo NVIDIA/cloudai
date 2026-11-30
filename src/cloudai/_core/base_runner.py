@@ -131,12 +131,16 @@ class BaseRunner(ABC):
         """
         self.shutting_down = True
         logging.info("Terminating all jobs...")
+        cancellation_error: Exception | None = None
         for job in list(self.jobs):
             logging.info(f"Terminating job {job.id} for test {job.test_run.name}")
             try:
                 self.system.kill(job)
-            except Exception:
+            except Exception as exc:
                 logging.exception(f"Failed to terminate job {job.id} for test {job.test_run.name}")
+                cancellation_error = exc
+        if cancellation_error is not None:
+            raise cancellation_error
         logging.info("Termination requested; the jobs stay tracked until they are reported finished.")
 
     def run(self):

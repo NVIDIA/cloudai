@@ -379,13 +379,16 @@ class TestSubmitAndShutdown:
         assert [call.args[0].test_run for call in kill.call_args_list] == [tr_main]
         assert [job.test_run for job in runner.jobs] == [tr_main]
 
-    def test_shutdown_terminates_every_job_even_if_one_cannot_be_terminated(self, runner: MyRunner, tr_main: TestRun):
+    def test_shutdown_attempts_every_job_then_raises_cancellation_error(self, runner: MyRunner, tr_main: TestRun):
         tr_other = deepcopy(tr_main)
         tr_other.name = "other"
         runner.submit_test(tr_main)
         runner.submit_test(tr_other)
 
-        with patch.object(SlurmSystem, "kill", side_effect=[RuntimeError("cannot cancel"), None]) as kill:
+        with (
+            patch.object(SlurmSystem, "kill", side_effect=[RuntimeError("cannot cancel"), None]) as kill,
+            pytest.raises(RuntimeError, match="cannot cancel"),
+        ):
             runner.shutdown()
 
         assert [call.args[0].test_run for call in kill.call_args_list] == [tr_main, tr_other]

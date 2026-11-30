@@ -35,3 +35,5 @@ another process or person can diagnose the cause.
 Pass `on_start` to receive the initial experiment and cancellation function before execution begins.
 The call remains synchronous; the callback is not an asynchronous execution API. Follow the contract in [Python API](/api)
 when integrating with an application's cancellation handling.
+
+If cancellation fails, CloudAI attempts to cancel the remaining jobs, then raises the backend error and aborts execution.
