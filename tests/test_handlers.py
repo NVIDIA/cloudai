@@ -42,7 +42,7 @@ from cloudai.core import (
     TestScenarioParsingError,
 )
 from cloudai.handlers import (
-    _parallel_dse_error,
+    _validate_parallel_dse_config,
     execute_experiment,
     handle_dse_job,
     prepare_installation,
@@ -796,5 +796,5 @@ def test_verify_test_scenarios_allows_env_params_with_dse(
 def test_parallel_dse_configuration(scheduler, parallelism, pin_nodes, error, base_tr, slurm_system):
     slurm_system.scheduler = scheduler
     base_tr.pin_nodes = pin_nodes
-    message = _parallel_dse_error(base_tr, slurm_system, parallelism)
+    message = _validate_parallel_dse_config(base_tr, slurm_system, parallelism)
     assert (message is None) if error is None else (message is not None and error in message)

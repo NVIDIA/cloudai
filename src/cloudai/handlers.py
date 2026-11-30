@@ -124,7 +124,7 @@ def _scenario_installables(scenario: TestScenario) -> list[Installable]:
     return installables
 
 
-def _parallel_dse_error(test_run: TestRun, system: System, max_parallelism: int) -> str | None:
+def _validate_parallel_dse_config(test_run: TestRun, system: System, max_parallelism: int) -> str | None:
     if max_parallelism <= 1:
         return None
     if system.scheduler == "kubernetes":
@@ -163,7 +163,7 @@ def handle_dse_job(runner: Runner) -> int:
 
             agent_config_data = test_run.test.agent_config or {}
             agent_config = agent_class.get_config_class()(**agent_config_data)
-            parallel_error = _parallel_dse_error(test_run, runner.runner.system, agent_config.max_parallelism)
+            parallel_error = _validate_parallel_dse_config(test_run, runner.runner.system, agent_config.max_parallelism)
             if parallel_error:
                 logging.error(parallel_error)
                 err = 1
