@@ -140,11 +140,11 @@ class BaseGym(ABC):
                     trial_index=trial_index,
                     action=action,
                     reward=reward,
-                    observation=observation,
+                    observation=copy.deepcopy(observation),
                     status="rejected" if done else "completed",
                     step=None if done else self._consumed_steps,
                     output_path=None,
-                    env_params=info.get("env_params", {}),
+                    env_params=copy.deepcopy(info.get("env_params", {})),
                 )
             )
         return results
