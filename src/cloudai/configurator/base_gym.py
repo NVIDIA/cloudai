@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import dataclasses
 import pathlib
 from abc import ABC, abstractmethod
@@ -130,6 +131,7 @@ class BaseGym(ABC):
             if proposal is None:
                 break
             trial_index, action = proposal
+            action = copy.deepcopy(action)
             observation, reward, done, info = self.step(action)
             if not done:
                 self._consumed_steps += 1

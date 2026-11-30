@@ -17,7 +17,6 @@
 import argparse
 import datetime
 import pathlib
-import threading
 import time
 from pathlib import Path
 from unittest import mock
@@ -185,16 +184,13 @@ def test_cancelling_kills_the_running_processes(standalone: StandaloneSystem, ca
         job = runner.runner.jobs[-1]
         if isinstance(job, StandaloneJob):
             processes.append(job.process)
+            if len(processes) == 2:
+                runner.runner.shutdown()
 
     runner.runner.submit_test = submit_and_remember
-    canceller = threading.Timer(0.5, runner.runner.shutdown)
-    canceller.start()
     started = time.monotonic()
 
-    try:
-        assert cloudai.handlers.handle_dse_job(runner) == 1
-    finally:
-        canceller.cancel()
+    assert cloudai.handlers.handle_dse_job(runner) == 1
 
     assert time.monotonic() - started < 15
     assert len(processes) == 2
