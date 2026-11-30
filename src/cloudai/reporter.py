@@ -28,7 +28,8 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 
-from cloudai.report_generator.dse_report import build_dse_summaries, load_trajectory_dataframe
+from cloudai.configurator import Trajectory
+from cloudai.report_generator.dse_report import build_dse_summaries
 from cloudai.report_generator.util import load_system_metadata
 
 from .core import CommandGenStrategy, Reporter, TestRun, case_name
@@ -266,18 +267,21 @@ class DSEReporter(Reporter):
 
     def report_best_dse_config(self):
         """Persist the highest-reward configuration for each DSE test case iteration."""
+        import pandas as pd
+
         for tr in self.test_scenario.test_runs:
             if not tr.test.is_dse_job:
                 continue
 
             tr_root = self.results_root / tr.name / f"{tr.current_iteration}"
-            loaded_trajectory = load_trajectory_dataframe(tr_root)
-            if loaded_trajectory is None:
+            trajectory = Trajectory.load(tr_root / Trajectory.file_name, missing_ok=True)
+            if not trajectory and not (tr_root / Trajectory.file_name).is_file():
                 logging.warning("No trajectory file found for %s in %s", tr.name, tr_root)
                 continue
 
-            _, df = loaded_trajectory
-            best_step = df.loc[df["reward"].idxmax()]["step"]
+            records = trajectory.records()
+            rewards = pd.Series([record.get("reward", interpretation="column") for record in records])
+            best_step = pd.Series([record.step for record in records]).loc[rewards.idxmax()]
             best_step_details = tr_root / f"{best_step}" / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME
             if not best_step_details.is_file():
                 logging.warning("No best step found for %s at %s", tr.name, best_step_details)

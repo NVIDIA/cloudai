@@ -25,6 +25,7 @@ import defusedxml.ElementTree as ET
 import pytest
 import toml
 
+import cloudai.configurator.trajectory as trajectory_module
 from cloudai import TestRun, TestScenario
 from cloudai.core import CommandGenStrategy, Registry, Reporter, System
 from cloudai.handlers import generate_reports
@@ -689,3 +690,48 @@ def test_dse_reporter(
 
     assert (slurm_system.output_path / "single-dse-scenario-dse-report.html").exists()
     assert (slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml").exists()
+
+
+@pytest.mark.parametrize(
+    "artifact",
+    [
+        "absent",
+        "orphan",
+        "duplicate-header",
+        "wide-row",
+        "missing-metadata-step",
+        "missing-observation",
+        "duplicate-metadata-step",
+        "core-metadata-overlap",
+    ],
+)
+def test_best_config_export_uses_shared_integrity_boundary(recorded_reader_report, artifact):
+    reporter, directory = recorded_reader_report
+    source = directory / "trajectory.csv"
+    if artifact == "absent":
+        source.unlink()
+    elif artifact == "orphan":
+        source.unlink()
+        (directory / "metadata.csv").write_text("step,execution.ticket\n0,T-0\n")
+    elif artifact == "duplicate-header":
+        source.write_text("step,action,reward,reward,observation\n0,{},1,2,[]\n")
+    elif artifact == "wide-row":
+        source.write_text("step,action,reward,observation\n0,{},1,[],extra\n")
+    elif artifact == "missing-metadata-step":
+        source.write_text("step,action,reward,observation\n0,{},1,[]\n1,{},2,[]\n")
+        (directory / "metadata.csv").write_text("step,execution.ticket\n0,T-0\n")
+    elif artifact == "missing-observation":
+        source.write_text("step,action,reward\n0,{},1\n")
+    elif artifact == "duplicate-metadata-step":
+        source.write_text("step,action,reward,observation\n0,{},1,[]\n")
+        (directory / "metadata.csv").write_text("step,execution.ticket\n0,T-0\n0,T-1\n")
+    else:
+        source.write_text("step,action,reward,observation\n0,{},1,[]\n")
+        (directory / "metadata.csv").write_text("step,reward.detail\n0,forbidden\n")
+    original = {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+    if artifact == "absent":
+        assert reporter.report_best_dse_config() is None
+    else:
+        with pytest.raises(trajectory_module.TrajectoryLoadError):
+            reporter.report_best_dse_config()
+    assert {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()} == original

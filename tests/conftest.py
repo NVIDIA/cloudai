@@ -260,3 +260,40 @@ def nccl_tr(tmp_path: Path) -> TestRun:
     (tr.output_path / "stdout.txt").write_text(stdout_content)
 
     return tr
+
+
+@pytest.fixture
+def recorded_reader_report(dse_tr, slurm_system):
+    from cloudai.core import TestScenario
+    from cloudai.models.scenario import ReportConfig
+    from cloudai.reporter import DSEReporter
+    from cloudai.systems.slurm.slurm_metadata import SlurmJobMetadata
+
+    dse_tr.iterations = 1
+    directory = slurm_system.output_path / dse_tr.name / "0"
+    for step in (0, 1):
+        step_dir = directory / str(step)
+        (step_dir / "stdout.txt").write_text("# Out of bounds values# Avg bus bandwidth")
+        job = SlurmJobMetadata(
+            job_id=12345,
+            name=step_dir.name,
+            state="COMPLETED",
+            start_time="2026-03-24T12:00:00",
+            end_time="2026-03-24T12:05:00",
+            elapsed_time_sec=60,
+            exit_code="0:0",
+            srun_cmd="srun echo test",
+            test_cmd="echo test",
+            is_single_sbatch=False,
+            job_root=step_dir,
+            job_steps=[],
+        )
+        (step_dir / "slurm-job.toml").write_text(toml.dumps(job.model_dump(mode="json")))
+    reporter = DSEReporter(
+        slurm_system,
+        TestScenario(name="reader-scenario", test_runs=[dse_tr]),
+        slurm_system.output_path,
+        ReportConfig(),
+    )
+    reporter.load_test_runs()
+    return reporter, directory

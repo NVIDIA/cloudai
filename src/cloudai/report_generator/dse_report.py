@@ -16,9 +16,6 @@
 
 from __future__ import annotations
 
-import ast
-import contextlib
-import io
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,11 +23,10 @@ from typing import Any
 
 import toml
 
-from cloudai.configurator.trajectory import Trajectory
+from cloudai.configurator import Trajectory
 from cloudai.core import CommandGenStrategy, System, TestRun
 from cloudai.models.scenario import TestRunDetails
 from cloudai.systems.slurm import SlurmJobMetadata
-from cloudai.util.lazy_imports import lazy
 
 from .util import load_system_metadata
 
@@ -121,33 +117,6 @@ def format_money(value: float | None) -> str:
     if value is None:
         return "n/a"
     return f"${value:,.2f}"
-
-
-def _safe_literal_eval(raw: Any, default: Any) -> Any:
-    if isinstance(raw, str):
-        with contextlib.suppress(SyntaxError, ValueError):
-            return ast.literal_eval(raw)
-    return default
-
-
-def load_trajectory_dataframe(iteration_dir: Path) -> tuple[Path, Any] | None:
-    trajectory_file = iteration_dir / "trajectory.csv"
-    history = Trajectory.load(trajectory_file, missing_ok=True)
-    if not trajectory_file.is_file():
-        return None
-    frame = lazy.pd.DataFrame(
-        [
-            {
-                "step": record.step,
-                "action": record["action"],
-                "reward": record.get("reward", decode_numbers=True),
-                "observation": record["observation"],
-            }
-            for record in history.records()
-        ],
-        columns=("step", "action", "reward", "observation"),
-    )
-    return trajectory_file, lazy.pd.read_csv(io.StringIO(frame.to_csv(index=False)))
 
 
 def _format_scalar(value: Any) -> str:
@@ -257,45 +226,37 @@ def _build_parameter_rows(param_space: dict[str, list[Any]], best_action: dict[s
 
 
 def _build_trajectory_steps(
-    iteration_dir: Path,
-    test_case: TestRun,
-    test_runs: list[TestRun],
+    iteration_dir: Path, test_case: TestRun, test_runs: list[TestRun]
 ) -> list[TrajectoryStep] | None:
-    loaded_trajectory = load_trajectory_dataframe(iteration_dir)
-    if loaded_trajectory is None:
-        logging.warning(f"No trajectory file found for {test_case.name} in {iteration_dir}")
-        return None
-
-    trajectory_file, df = loaded_trajectory
-    if df.empty:
+    trajectory_file = iteration_dir / Trajectory.file_name
+    trajectory = Trajectory.load(trajectory_file, missing_ok=True)
+    if not trajectory:
         logging.warning(f"No trajectory data found for {test_case.name} at {trajectory_file}")
         return None
-
     runs_by_step = {test_run.step: test_run for test_run in test_runs}
     steps: list[TrajectoryStep] = []
-    for row in df.to_dict(orient="records"):
-        step_no = int(row["step"])
-        action = _safe_literal_eval(row.get("action"), {})
+    for record in trajectory.records():
+        step_no = record.step
+        action = record.get("action", {}, interpretation="column_literal")
         if not isinstance(action, dict):
             action = {}
-        observation = _safe_literal_eval(row.get("observation"), [])
+        observation = record.get("observation", [], interpretation="column_literal")
+
         if not isinstance(observation, list):
             observation = [observation]
         step_run = runs_by_step.get(step_no)
         steps.append(
             TrajectoryStep(
                 step=step_no,
-                reward=float(row["reward"]),
+                reward=float(record.get("reward", interpretation="column")),
                 observation_text=", ".join(_format_scalar(value) for value in observation) if observation else "n/a",
                 action=action,
                 elapsed_time_sec=_step_elapsed_time(iteration_dir / str(step_no)),
                 is_successful=step_run.test.was_run_successful(step_run).is_successful if step_run else False,
             )
         )
-
     if not steps:
         return None
-
     steps.sort(key=lambda step: step.step)
     return steps
 

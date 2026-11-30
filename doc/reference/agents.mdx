@@ -135,11 +135,17 @@ uses heuristic numeric decoding, which can turn `"001"` into `1`; it cannot
 reconstruct unknown original types. `history.dataframe` exposes flattened storage
 columns.
 
+For historical CSV conventions, `get` also accepts `interpretation="typed"` for
+actions, rewards and observations, `"column"` for inferred rewards, or `"column_literal"` for actions
+and observations. These views use the captured CSV values and require a loaded record.
+
+Use `include_inline_metadata=False` to return only metadata from the sidecar, excluding extra primary CSV columns.
+All primary and sidecar fields are still validated before this projection.
+
 A directory or explicit CSV path is accepted. Every history requires `step`,
 `action`, `reward` and `observation`; a sidecar must match its steps one-to-one.
 Malformed rows, duplicate fields, reserved core-domain overlaps and conflicting
 metadata raise `TrajectoryLoadError` without returning a partial history.
-`trial.source` and `trial.row` identify CSV provenance. Loading never changes files
-or takes writer ownership. When all history artifacts are absent,
+`trial.source` and `trial.row` identify CSV provenance. Loading never changes files. When all history artifacts are absent,
 `missing_ok=True` permits loading an empty history. A header-only history also
 loads as empty without that flag. Partial or corrupt histories still raise.

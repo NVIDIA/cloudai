@@ -24,10 +24,12 @@ import io
 import logging
 import threading
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from cloudai.util.lazy_imports import lazy
 
@@ -62,6 +64,13 @@ class TrajectoryRecord(Mapping[str, Any]):  # noqa: D101
     source: Path
     _domains: Mapping[str, Any]
     row: int | None = None
+    _typed_values: Mapping[str, Any] | None = dataclass_field(default=None, init=False, repr=False, compare=False)
+    _typed_errors: Mapping[str, str] | None = dataclass_field(default=None, init=False, repr=False, compare=False)
+    _column_values: Mapping[str, Any] | None = dataclass_field(default=None, init=False, repr=False, compare=False)
+    _column_literals: Mapping[str, Any] | None = dataclass_field(default=None, init=False, repr=False, compare=False)
+    _numeric_values: dict[tuple[str, str | None], Any] = dataclass_field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:  # noqa: D105
         object.__setattr__(self, "_domains", deepcopy(self._domains))
@@ -76,12 +85,50 @@ class TrajectoryRecord(Mapping[str, Any]):  # noqa: D101
     def __len__(self) -> int:  # noqa: D105
         return len(self._domains) + ("step" not in self._domains)
 
-    def get(self, key: str, default: Any = None, *, decode_numbers: bool = False) -> Any:
+    def get(
+        self,
+        key: str,
+        default: Any = None,
+        *,
+        decode_numbers: bool = False,
+        interpretation: Literal["typed", "column", "column_literal"] | None = None,
+    ) -> Any:
         try:
             value = self[key]
         except KeyError:
             return default
-        return _decode_numbers(value) if decode_numbers else value
+
+        if interpretation is not None:
+            supported = (
+                (interpretation == "typed" and key in ("action", "reward", "observation"))
+                or (interpretation == "column" and key == "reward")
+                or (interpretation == "column_literal" and key in ("action", "observation"))
+            )
+            if not supported:
+                raise ValueError(f"Unsupported trajectory interpretation {interpretation!r} for {key!r}")
+            if self._typed_values is None:
+                raise ValueError("Trajectory interpretations require a loaded CSV record")
+            if interpretation == "typed":
+                if self._typed_errors is not None and key in self._typed_errors:
+                    raise ValueError(self._typed_errors[key])
+                value = deepcopy(self._typed_values[key])
+            else:
+                projection = cast(
+                    Mapping[str, Any],
+                    self._column_values if interpretation == "column" else self._column_literals,
+                )
+                if key not in projection:
+                    return default
+                value = deepcopy(projection[key])
+
+        if not decode_numbers:
+            return value
+
+        cache_key = (key, interpretation)
+        if cache_key not in self._numeric_values:
+            self._numeric_values[cache_key] = _decode_numbers(value)
+
+        return deepcopy(self._numeric_values[cache_key])
 
 
 class Trajectory:
@@ -91,7 +138,6 @@ class Trajectory:
     metadata_file_name = "metadata.csv"
     _core_fields = ("step", "action", "reward", "observation")
     _core_domains = frozenset(_core_fields)
-
     _csv_read_lock = threading.Lock()
 
     def __init__(
@@ -123,7 +169,13 @@ class Trajectory:
         )
 
     @classmethod
-    def load(cls, source: str | Path, *, missing_ok: bool = False) -> Trajectory:
+    def load(
+        cls,
+        source: str | Path,
+        *,
+        missing_ok: bool = False,
+        include_inline_metadata: bool = True,
+    ) -> Trajectory:
         source = Path(source)
         path = source / cls.file_name if source.is_dir() else source
         sidecar = path.parent / cls.metadata_file_name
@@ -131,19 +183,59 @@ class Trajectory:
         loaded._source_path = path
         if missing_ok and not any(candidate.exists() or candidate.is_symlink() for candidate in (path, sidecar)):
             return loaded
-        columns, rows = _read_csv(path, required=cls._core_fields)
+        columns, rows, original_text = _read_csv(path, required=cls._core_fields)
         metadata_rows = cls._read_metadata(sidecar) if sidecar.exists() or sidecar.is_symlink() else None
         records, flattened_rows = cls._load_records(path, rows, sidecar, metadata_rows)
+        inferred_columns = lazy.pd.read_csv(io.StringIO(original_text), usecols=["action", "reward", "observation"])
+        for position, record in enumerate(records):
+            if not include_inline_metadata:
+                domains = {name: record[name] for name in cls._core_fields if name != "step"}
+                sidecar_values = {
+                    name: value
+                    for name, value in (metadata_rows[record.step][1] if metadata_rows is not None else {}).items()
+                    if name != "step"
+                }
+                for name, value in sidecar_values.items():
+                    _set_domain(domains, name, value, sidecar, record.step)
+                record = TrajectoryRecord(record.step, record.source, domains, record.row)
+                records[position] = record
+                flattened_rows[position] = _flatten_record(record)
+
+            original_row = rows[position][1]
+            typed_values = {}
+            typed_errors = {}
+            for name in ("action", "reward", "observation"):
+                try:
+                    typed_values[name] = (
+                        float(original_row[name]) if name == "reward" else ast.literal_eval(original_row[name])
+                    )
+                except (ValueError, SyntaxError, TypeError, RecursionError) as error:
+                    typed_errors[name] = f"Cannot interpret {name} at {path}, row {record.row}: {error}"
+            column_values = {
+                name: inferred_columns[name].iloc[position] for name in ("action", "reward", "observation")
+            }
+            column_literals = {}
+            for name in ("action", "observation"):
+                value = column_values[name]
+                if isinstance(value, str):
+                    with suppress(ValueError, SyntaxError, TypeError, RecursionError):
+                        column_literals[name] = ast.literal_eval(value)
+            object.__setattr__(record, "_typed_values", typed_values)
+            object.__setattr__(record, "_typed_errors", typed_errors)
+            object.__setattr__(record, "_column_values", column_values)
+            object.__setattr__(record, "_column_literals", column_literals)
         loaded._rows = deepcopy(flattened_rows)
         loaded._records = list(records)
         loaded._dataframe = lazy.pd.DataFrame(flattened_rows, dtype=object)
         if not flattened_rows:
-            loaded._dataframe = lazy.pd.DataFrame(columns=columns)
+            loaded._dataframe = lazy.pd.DataFrame(
+                columns=columns if include_inline_metadata else [name for name in columns if name in cls._core_fields]
+            )
         return loaded
 
     @classmethod
     def _read_metadata(cls, path: Path) -> dict[int, tuple[int, dict[str, str]]]:
-        columns, rows = _read_csv(path, required=("step",))
+        columns, rows, _ = _read_csv(path, required=("step",))
         for column in columns:
             if column != "step" and column.split(".", maxsplit=1)[0] in cls._core_domains:
                 raise TrajectoryLoadError(path, f"metadata overlaps core domain: {column}", row=1)
@@ -190,7 +282,11 @@ class Trajectory:
                 sidecar=sidecar,
                 metadata_rows=metadata_rows,
             )
-            flattened_rows.append(_flatten_record(record))
+            try:
+                flattened_row = _flatten_record(record)
+            except (TypeError, ValueError) as error:
+                raise TrajectoryLoadError(path, str(error), row=row_number, step=step) from error
+            flattened_rows.append(flattened_row)
             records.append(record)
 
         unmatched = set(metadata_rows or {}) - steps
@@ -313,12 +409,7 @@ class Trajectory:
             raise ValueError(f"trajectory steps must increase: last step is {self._rows[-1]['step']}, got {step}")
 
         record: dict[str, object] = {"step": step}
-        domains = {
-            "action": action,
-            "reward": reward,
-            "observation": observation,
-            **values,
-        }
+        domains = {"action": action, "reward": reward, "observation": observation, **values}
         for domain, value in domains.items():
             for field, field_value in _flatten_value(domain, value).items():
                 if field in record:
@@ -353,11 +444,7 @@ class Trajectory:
 
         self._rows.append(record)
         self._records.append(
-            TrajectoryRecord(
-                step,
-                self.output_path,
-                {"action": action, "reward": reward, "observation": observation},
-            )
+            TrajectoryRecord(step, self.output_path, {"action": action, "reward": reward, "observation": observation})
         )
         position = len(self._rows) - 1
         for fields, index in self._find_index.items():
@@ -552,7 +639,7 @@ def _decode_numbers(value: Any) -> Any:
     return value
 
 
-def _read_csv(path: Path, *, required: Sequence[str]) -> tuple[list[str], list[tuple[int, dict[str, str]]]]:
+def _read_csv(path: Path, *, required: Sequence[str]) -> tuple[list[str], list[tuple[int, dict[str, str]]], str]:
     try:
         with path.open(encoding="utf-8", newline="") as handle:
             text = handle.read()
@@ -590,7 +677,7 @@ def _read_csv(path: Path, *, required: Sequence[str]) -> tuple[list[str], list[t
         finally:
             csv.field_size_limit(previous_limit)
 
-    return header, rows
+    return header, rows, text
 
 
 def _read_step(value: str, path: Path, row: int) -> int:
