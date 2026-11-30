@@ -11,7 +11,7 @@ Start from `GridSearchAgent` for a complete working implementation, then change 
 
 - `get_config_class` declares the configuration model.
 - `configure` prepares the policy's search state.
-- `select_action(observation=...)` returns a step number and action mapping, or `None` to stop.
+- `select_action(observation=...)` returns a proposal ID and action mapping, or `None` to stop.
 - `update_policy(feedback)` receives the action, reward, current and previous observations, trial index, done flag,
   status, sweep step, output path, and sampled environment parameters.
 
@@ -26,42 +26,87 @@ Agents that override `run` must preserve its success/failure contract.
 
 <Anchor id="evaluate-independent-proposals" />
 
-## Evaluate independent proposals
+## Add parallel proposals
 
-Override `select_batch(observation=...)` to return an iterable of `(proposal_id, action)` tuples that can be
-selected without intervening feedback. It may be a lazy generator. CloudAI pulls proposals as execution slots
-become available, up to the agent's `max_steps`, and returns feedback after the batch finishes, in proposal order.
-The agent chooses its batch size; `agent_config.max_parallelism` limits outstanding executions.
-The default `select_batch` wraps one `select_action` call, preserving serial selection.
-
-For example, a custom `run` loop can evaluate two independent actions and then update its policy:
+Use the `CloudAIGymEnv` supplied by CloudAI. Override `select_batch` to yield the `(proposal_id, action)`
+pairs your policy can choose before it needs feedback. For an agent whose `select_action` enumerates
+independent candidates until it returns `None`, add:
 
 ```python
-proposals = [(1, {"batch_size": 32}), (2, {"batch_size": 64})]
+def select_batch(self, observation=None):
+    while (proposal := self.select_action(observation=observation)) is not None:
+        yield proposal
+```
+
+Set the execution limit in the scenario:
+
+```toml
+[Tests.agent_config]
+max_parallelism = 2
+```
+
+The agent chooses how many proposals belong to a batch; CloudAI keeps up to two jobs queued or running.
+After the batch finishes, `BaseAgent.run` calls `update_policy` once per proposal, in proposal order,
+including rejected and cached outcomes. Inspect `trajectory.csv` in the case's results for evaluated configurations.
+
+For a feedback-driven policy, end `select_batch` after one independent group, such as a generation.
+CloudAI delivers that group's feedback before calling `select_batch` again. If each choice needs the previous
+result, keep the inherited one-proposal implementation; increasing `max_parallelism` alone leaves it serial.
+
+<Anchor id="parallel-evaluation-flow" />
+
+## Follow the evaluation flow
+
+```mermaid
+flowchart TB
+    A["Agent<br/>select_batch() or custom run()"]
+    E["CloudAIGymEnv<br/>evaluate_batch()<br/>Up to max_parallelism jobs"]
+    R["BaseRunner<br/>Standalone / Slurm"]
+    A -->|"Proposals"| E
+    E -->|"submit_test() / poll_jobs()"| R
+    R -->|"Finished jobs"| E
+    E -->|"Trial batch"| A
+```
+
+Constraint rejections, cached outcomes, and duplicates of outstanding trials take no execution slot.
+As a job finishes, the environment records its outcome and pulls another proposal into the free slot.
+Feedback waits for the batch; trajectory rows follow completion order.
+See [Plan compute usage](/optimization/budget#run-independent-trials-in-parallel) for resource requirements.
+
+<Anchor id="use-a-custom-run-loop" />
+
+## Use a custom run loop
+
+Call `env.evaluate_batch` with independent proposals; it blocks until the batch finishes and returns `Trial` objects.
+For the two choices in the [NCCL search example](/optimization/search):
+
+```python
+proposals = [
+    (1, {"extra_env_vars.NCCL_ALGO": "Ring"}),
+    (2, {"extra_env_vars.NCCL_ALGO": "Tree"}),
+]
 trials = self.env.evaluate_batch(proposals, max_steps=self.max_steps)
 for trial in trials:
     self.update_policy(trial.as_feedback())
 ```
 
-Use action keys from your environment's action space. `evaluate_batch` returns completed `Trial` objects from
-`cloudai.configurator.base_gym`, including rejected and cached proposals. `max_steps` limits logical progress
-across calls, rather than the size of each batch; [constraint rejections](/reference/agents#constraint-rejected-proposals)
-can retry without consuming a step. Custom loops can use each batch's outcomes to select the next batch.
+Update your policy before producing its next batch. `max_steps` limits logical search progress across calls;
+[constraint rejections](/reference/agents#constraint-rejected-proposals) may retry without consuming a step.
+`step` and `reset` remain available through `GymnasiumAdapter` for serial Gym callers.
 
-<Accordion title="Trial outcomes and feedback">
+<Accordion title="Read Trial outcomes and feedback">
 
-`Trial.trial_index` preserves the agent's proposal ID. Each trial contains `action`, sampled `env_params`,
-`observation`, `reward`, `status`, sweep `step`, and `output_path`. Finished statuses are `completed`, `failed`,
-`cached`, and `rejected`. Rejected trials have no sweep step or output path; cached trials point to the reused output.
+`Trial` is defined in `cloudai.configurator.base_gym`. It contains the proposal ID in `trial_index`, `action`,
+sampled `env_params`, `observation`, `reward`, `status`, sweep `step`, and `output_path`.
+Finished statuses are `completed`, `failed`, `cached`, and `rejected`.
+Rejected trials have no step or output path; cached trials point to reused output.
 
-`as_feedback()` maps these fields to `update_policy` keys, with `reward` named `value` and `done` indicating rejection.
-`BaseAgent.run` also adds `prev_observation`, the observation preceding the batch. Custom loops supply that context
-when their policy needs it. Gym callers continue to use `step` and `reset` through `GymnasiumAdapter`.
-
+`as_feedback()` produces the policy feedback dictionary, with `reward` named `value` and `done` indicating rejection.
+`BaseAgent.run` also supplies `prev_observation`, the observation preceding the batch; custom loops supply it when needed.
 Workload failures use the configured `metric_failure` observation value and do not stop other trials.
-Trajectory rows are written as trials finish; use their `step` field rather than row order.
-Cancellation stops the search and requests cancellation of outstanding jobs. Already recorded outcomes remain saved;
-unfinished proposals are omitted from feedback and the trajectory. Unexpected evaluation errors abort the search.
+
+Cancellation stops the search and requests cancellation of outstanding jobs. Unfinished proposals are omitted from
+feedback and the trajectory; saved outcomes remain. Unexpected evaluation errors abort the search.
 
 </Accordion>
 
