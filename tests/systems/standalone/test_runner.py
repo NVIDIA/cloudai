@@ -29,7 +29,6 @@ import cloudai.handlers
 import cloudai.metrics
 import cloudai.models.output
 from cloudai.cli.cli import handle_dry_run_and_run
-from cloudai.handlers import handle_dse_job
 from cloudai.systems.standalone import StandaloneJob, StandaloneRunner, StandaloneSystem
 from tests.configurator import probe
 from tests.configurator.probe import dse_runner, probe_test_run, probe_timing, read_trajectory
@@ -148,7 +147,7 @@ def test_free_slots_are_refilled_while_a_slow_process_runs(standalone: Standalon
     )
     runner = dse_runner(standalone, StandaloneRunner, test_run)
 
-    assert handle_dse_job(runner) == 0
+    assert cloudai.handlers.handle_dse_job(runner) == 0
 
     assert sorted(read_trajectory(runner)) == [(1, 1, 1.0), (2, 3, 3.0), (3, 4, -1.0), (4, 5, 5.0), (5, 6, 6.0)]
     trial_root = runner.runner.scenario_root / "probe" / "0"
@@ -193,7 +192,7 @@ def test_cancelling_kills_the_running_processes(standalone: StandaloneSystem, ca
     started = time.monotonic()
 
     try:
-        assert handle_dse_job(runner) == 1
+        assert cloudai.handlers.handle_dse_job(runner) == 1
     finally:
         canceller.cancel()
 
