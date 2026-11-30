@@ -53,13 +53,20 @@ class _StepOnlyEnv(BaseGym):
 
 
 def test_step_only_environment_batch_fallback():
+    def proposals():
+        action = {"x": [0]}
+        for i in range(1, 5):
+            action["x"][0] = i
+            yield i, action
+
     env = _StepOnlyEnv()
-    trials = env.evaluate_batch(((i, {"x": i}) for i in range(1, 5)), max_steps=2)
+    trials = env.evaluate_batch(proposals(), max_steps=2)
     assert [(t.trial_index, t.status, t.step, t.reward) for t in trials] == [
         (1, "completed", 1, 1.0),
         (2, "rejected", None, -1.0),
         (3, "completed", 2, 3.0),
     ]
+    assert [t.action for t in trials] == [{"x": [i]} for i in range(1, 4)]
     assert env.evaluate_batch([(4, {"x": 4})], max_steps=2) == []
 
 
