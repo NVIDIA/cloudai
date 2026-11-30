@@ -9,6 +9,8 @@ For DSE workloads, you can pass agent configuration via `agent_config` in the sc
 
 - `random_seed`: controls deterministic random behavior in agents.
 - `start_action`: controls the very first action strategy (`"random"` or `"first"`).
+- `max_parallelism`: positive integer limiting outstanding DSE trials, including queued jobs. Defaults to `1`.
+  See [parallel trials](/optimization/budget#run-independent-trials-in-parallel) for resource and agent requirements.
 - `max_consecutive_rejected_proposals`: maximum consecutive constraint rejections before skipping a DSE step.
   Defaults to `16`; see [constraint rejected proposals](/reference/agents#constraint-rejected-proposals) for retry behavior.
 - `rewards` (optional): nested table mapped to `RewardOverrides`. When present, `CloudAIGymEnv` uses it for
@@ -33,6 +35,7 @@ agent_reward_function = "inverse"
   [Tests.agent_config]
   random_seed = 123
   start_action = "first"
+  max_parallelism = 2
   max_consecutive_rejected_proposals = 16
 
     [Tests.agent_config.rewards]
