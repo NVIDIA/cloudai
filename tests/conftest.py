@@ -22,12 +22,14 @@ import pytest
 import toml
 import yaml
 
-from cloudai.core import CommandGenStrategy, TestRun
-from cloudai.models.scenario import TestRunDetails
+from cloudai.core import CommandGenStrategy, TestRun, TestScenario
+from cloudai.models.scenario import ReportConfig, TestRunDetails
 from cloudai.models.workload import CmdArgs, TestDefinition
+from cloudai.reporter import DSEReporter
 from cloudai.systems.kubernetes import KubernetesSystem
 from cloudai.systems.runai import RunAISystem
 from cloudai.systems.slurm import SlurmGroup, SlurmPartition, SlurmSystem
+from cloudai.systems.slurm.slurm_metadata import SlurmJobMetadata
 from cloudai.systems.standalone import StandaloneSystem
 from cloudai.workloads.nccl_test.nccl import NCCLCmdArgs, NCCLTestDefinition
 
@@ -264,11 +266,6 @@ def nccl_tr(tmp_path: Path) -> TestRun:
 
 @pytest.fixture
 def recorded_reader_report(dse_tr, slurm_system):
-    from cloudai.core import TestScenario
-    from cloudai.models.scenario import ReportConfig
-    from cloudai.reporter import DSEReporter
-    from cloudai.systems.slurm.slurm_metadata import SlurmJobMetadata
-
     dse_tr.iterations = 1
     directory = slurm_system.output_path / dse_tr.name / "0"
     for step in (0, 1):

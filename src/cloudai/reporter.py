@@ -31,6 +31,7 @@ from rich.table import Table
 from cloudai.configurator import Trajectory
 from cloudai.report_generator.dse_report import build_dse_summaries
 from cloudai.report_generator.util import load_system_metadata
+from cloudai.util import lazy_imports
 
 from .core import CommandGenStrategy, Reporter, TestRun, case_name
 from .models.scenario import TestRunDetails
@@ -267,8 +268,6 @@ class DSEReporter(Reporter):
 
     def report_best_dse_config(self):
         """Persist the highest-reward configuration for each DSE test case iteration."""
-        import pandas as pd
-
         for tr in self.test_scenario.test_runs:
             if not tr.test.is_dse_job:
                 continue
@@ -280,8 +279,8 @@ class DSEReporter(Reporter):
                 continue
 
             records = trajectory.records()
-            rewards = pd.Series([record.get("reward", interpretation="column") for record in records])
-            best_step = pd.Series([record.step for record in records]).loc[rewards.idxmax()]
+            rewards = lazy_imports.lazy.pd.Series([record.get("reward", interpretation="column") for record in records])
+            best_step = lazy_imports.lazy.pd.Series([record.step for record in records]).loc[rewards.idxmax()]
             best_step_details = tr_root / f"{best_step}" / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME
             if not best_step_details.is_file():
                 logging.warning("No best step found for %s at %s", tr.name, best_step_details)
