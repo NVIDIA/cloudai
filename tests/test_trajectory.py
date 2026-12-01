@@ -1207,3 +1207,168 @@ def test_numeric_record_projection_is_detached_and_lookup_stable(tmp_path):
     assert record.get("reward", decode_numbers=True) == 10
     with pytest.raises(ValueError):
         record.get("reward", decode_numbers=True, interpretation="typed")
+
+
+@pytest.mark.parametrize("missing_ok", [False, True])
+def test_review_unsearchable_history_is_an_error(tmp_path: Path, missing_ok: bool) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    source = blocked / "trajectory.csv"
+    source.write_text("step,action,reward,observation\n1,{},1,[]\n")
+    blocked.chmod(0)
+    try:
+        with pytest.raises(trajectory_module.TrajectoryLoadError) as failure:
+            Trajectory.load(source, missing_ok=missing_ok)
+        assert str(source) in str(failure.value)
+        assert isinstance(failure.value.__cause__, PermissionError)
+    finally:
+        blocked.chmod(0o700)
+
+
+@pytest.mark.parametrize("boundary", ["source-kind", "sidecar-presence"])
+def test_review_filesystem_probe_errors_are_typed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    source = tmp_path / "trajectory.csv"
+    source.write_text("step,action,reward,observation\n1,{},1,[]\n")
+    denied = source if boundary == "source-kind" else tmp_path / "metadata.csv"
+    operation = "is_dir" if boundary == "source-kind" else "lstat"
+    original = getattr(Path, operation)
+
+    def deny_artifact(path, *args, **kwargs):
+        if path == denied:
+            raise PermissionError("artifact status denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, operation, deny_artifact)
+    with pytest.raises(trajectory_module.TrajectoryLoadError) as failure:
+        Trajectory.load(source, missing_ok=True)
+    assert str(denied) in str(failure.value)
+    assert isinstance(failure.value.__cause__, PermissionError)
+
+
+@pytest.mark.parametrize(("query", "step"), [({"x": 1}, 1), ({"y": 2}, 2)])
+def test_review_loaded_actions_with_different_fields_remain_searchable(tmp_path: Path, query, step: int) -> None:
+    source = tmp_path / "trajectory.csv"
+    with source.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        for index, action in enumerate(({"x": 1}, {"y": 2}, {"x": 1.0}), start=1):
+            writer.writerow([index, action, index, []])
+    before = source.read_bytes()
+    loaded = Trajectory.load(source)
+    for _ in range(2):
+        found = loaded.find(action=query)
+        assert found is not None and found["step"] == step
+    floating = loaded.find(action={"x": 1.0})
+    assert floating is not None and floating["step"] == 3
+    assert loaded.find(action={"x": True}) is None
+    assert loaded.find(action={"unknown": 1}) is None
+    with pytest.raises(RuntimeError, match="read-only"):
+        loaded.append(step=4, action=query, reward=1, observation=[])
+    assert source.read_bytes() == before
+
+
+def test_review_mapping_observation_is_snapshotted_without_changing_csv(tmp_path: Path) -> None:
+    values = {"rate": 10}
+    trajectory = Trajectory(iteration_dir=tmp_path)
+    returned = trajectory.append(step=1, action={"x": 1}, reward=1, observation=MappingProxyType(values))
+    values["rate"] = 20
+    assert returned["observation.rate"] == 10
+    assert trajectory.dataframe.loc[0, "observation.rate"] == 10
+    assert trajectory.records()[0]["observation"] == {"rate": 10}
+    with trajectory.output_path.open(newline="") as stream:
+        assert list(csv.DictReader(stream)) == [
+            {"step": "1", "action": "{'x': 1}", "reward": "1", "observation": "[10]"}
+        ]
+    assert Trajectory.load(tmp_path).records()[0]["observation"] == [10]
+    assert not trajectory.metadata_path.exists()
+    assert trajectory.find(action={"unknown": 1}) is None
+    trajectory.append(step=2, action={"x": 2}, reward=2, observation={"rate": 20})
+    assert len(trajectory) == 2
+    found = trajectory.find(action={"x": 2})
+    assert found is not None and found["step"] == 2
+
+
+@pytest.mark.parametrize("observation_kind", ["namedtuple", "cycle"])
+def test_review_successful_snapshot_copying_keeps_supported_container_shapes(
+    tmp_path: Path, observation_kind: str
+) -> None:
+    from typing import NamedTuple
+
+    class Observation(NamedTuple):
+        rate: int
+
+    observation: Any = Observation(10) if observation_kind == "namedtuple" else []
+    if observation_kind == "cycle":
+        observation.append(observation)
+    trajectory = Trajectory(iteration_dir=tmp_path)
+    trajectory.append(step=1, action={}, reward=1, observation=observation)
+    copied = trajectory.records()[0]["observation"]
+    assert type(copied) is type(observation)
+    assert copied is not observation
+    if observation_kind == "cycle":
+        assert copied[0] is copied
+    else:
+        assert copied.rate == 10
+
+
+def test_review_snapshot_refusal_precedes_publication_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trajectory = Trajectory(iteration_dir=tmp_path)
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    def refuse_snapshot(*args, **kwargs):
+        raise TypeError("snapshot refused")
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(trajectory_module, "TrajectoryRecord", refuse_snapshot)
+        with pytest.raises(TypeError, match="snapshot refused"):
+            trajectory.append(step=1, action={"x": 1}, reward=1, observation=[], env_params={"label": "001"})
+    assert len(trajectory) == 0
+    assert trajectory.records() == ()
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+    trajectory.append(step=1, action={"x": 1}, reward=1, observation=[], env_params={"label": "001"})
+    assert len(trajectory) == 1
+    assert dict(Trajectory.load(tmp_path).records()[0]) == {
+        "step": 1,
+        "action": {"x": 1},
+        "reward": 1,
+        "observation": [],
+        "env_params": {"label": "001"},
+    }
+
+
+@pytest.mark.parametrize("bom_artifact", [None, "trajectory.csv", "metadata.csv"])
+def test_review_utf8_artifacts_join_without_rewriting_bytes(tmp_path: Path, bom_artifact: str | None) -> None:
+    for name, text in (
+        ("trajectory.csv", "step,action,reward,observation\n1,{},1,[]\n"),
+        ("metadata.csv", "step,execution.label\n1,café\n"),
+    ):
+        (tmp_path / name).write_text(text, encoding="utf-8-sig" if name == bom_artifact else "utf-8")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    record = Trajectory.load(tmp_path).records()[0]
+    assert record.step == 1
+    assert record["execution"] == {"label": "café"}
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [(" \t{'rate': 10}", {"rate": 10}), (" \t[unknown]", ValueError), (" \tstatus", " \tstatus")],
+)
+def test_review_indented_cells_share_literal_and_refusal_rules(tmp_path: Path, cell: str, expected: Any) -> None:
+    source = tmp_path / "trajectory.csv"
+    with source.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        writer.writerow([1, {}, 1, cell])
+    before = source.read_bytes()
+    if expected is ValueError:
+        with pytest.raises(trajectory_module.TrajectoryLoadError) as failure:
+            Trajectory.load(source)
+        assert str(source) in str(failure.value) and "row 2" in str(failure.value)
+    else:
+        assert Trajectory.load(source).records()[0]["observation"] == expected
+    assert source.read_bytes() == before

@@ -73,7 +73,7 @@ class TrajectoryRecord(Mapping[str, Any]):  # noqa: D101
     )
 
     def __post_init__(self) -> None:  # noqa: D105
-        object.__setattr__(self, "_domains", deepcopy(self._domains))
+        object.__setattr__(self, "_domains", _snapshot_value(self._domains))
 
     def __getitem__(self, key: str) -> Any:  # noqa: D105
         return self.step if key == "step" else deepcopy(self._domains[key])
@@ -177,14 +177,13 @@ class Trajectory:
         include_inline_metadata: bool = True,
     ) -> Trajectory:
         source = Path(source)
-        path = source / cls.file_name if source.is_dir() else source
-        sidecar = path.parent / cls.metadata_file_name
+        path, sidecar, artifact_present = cls._locate_artifacts(source)
         loaded = cls(iteration_dir=path.parent)
         loaded._source_path = path
-        if missing_ok and not any(candidate.exists() or candidate.is_symlink() for candidate in (path, sidecar)):
+        if missing_ok and not any(artifact_present.values()):
             return loaded
         columns, rows, original_text = _read_csv(path, required=cls._core_fields)
-        metadata_rows = cls._read_metadata(sidecar) if sidecar.exists() or sidecar.is_symlink() else None
+        metadata_rows = cls._read_metadata(sidecar) if artifact_present[sidecar] else None
         records, flattened_rows = cls._load_records(path, rows, sidecar, metadata_rows)
         inferred_columns = lazy.pd.read_csv(io.StringIO(original_text), usecols=["action", "reward", "observation"])
         for position, record in enumerate(records):
@@ -232,6 +231,25 @@ class Trajectory:
                 columns=columns if include_inline_metadata else [name for name in columns if name in cls._core_fields]
             )
         return loaded
+
+    @classmethod
+    def _locate_artifacts(cls, source: Path) -> tuple[Path, Path, dict[Path, bool]]:
+        try:
+            path = source / cls.file_name if source.is_dir() else source
+        except OSError as error:
+            raise TrajectoryLoadError(source, f"cannot inspect artifact: {error}") from error
+        sidecar = path.parent / cls.metadata_file_name
+        artifact_present: dict[Path, bool] = {}
+        for candidate in (path, sidecar):
+            try:
+                candidate.lstat()
+            except FileNotFoundError:
+                artifact_present[candidate] = False
+            except OSError as error:
+                raise TrajectoryLoadError(candidate, f"cannot inspect artifact: {error}") from error
+            else:
+                artifact_present[candidate] = True
+        return path, sidecar, artifact_present
 
     @classmethod
     def _read_metadata(cls, path: Path) -> dict[int, tuple[int, dict[str, str]]]:
@@ -414,7 +432,7 @@ class Trajectory:
             for field, field_value in _flatten_value(domain, value).items():
                 if field in record:
                     raise ValueError(f"trajectory values produce duplicate column: {field}")
-                record[field] = deepcopy(field_value)
+                record[field] = _snapshot_value(field_value)
 
         fields = tuple(record)
         expected_fields = tuple(self._rows[0]) if self._rows else tuple(self._dataframe.columns)
@@ -435,6 +453,9 @@ class Trajectory:
             field for field in row.index if field == "step" or field.split(".", maxsplit=1)[0] not in self._core_domains
         )
         row_metadata = row[list(metadata_fields)] if len(metadata_fields) > 1 else None
+        snapshot = TrajectoryRecord(
+            step, self.output_path, {"action": action, "reward": reward, "observation": observation}
+        )
 
         if row_metadata is not None:
             _validate_csv_header(self.metadata_path, tuple(row_metadata.index))
@@ -443,9 +464,7 @@ class Trajectory:
             _append_csv_row(row_metadata, self.metadata_path)
 
         self._rows.append(record)
-        self._records.append(
-            TrajectoryRecord(step, self.output_path, {"action": action, "reward": reward, "observation": observation})
-        )
+        self._records.append(snapshot)
         position = len(self._rows) - 1
         for fields, index in self._find_index.items():
             index.setdefault(tuple(_hashable_key(record[field]) for field in fields), []).append(position)
@@ -464,8 +483,6 @@ class Trajectory:
 
         if not self._rows:
             return None
-        if any(field not in self._rows[0] for field in criteria):
-            return None
 
         # One index per distinct criteria field-set, built on first use. Callers query with a
         # stable set of domains, so this is built once and maintained by ``append``.
@@ -474,7 +491,11 @@ class Trajectory:
         if index is None:
             index = {}
             for position, record in enumerate(self._rows):
+                if any(field not in record for field in fields):
+                    continue
                 index.setdefault(tuple(_hashable_key(record[field]) for field in fields), []).append(position)
+            if not index:
+                return None
             self._find_index[fields] = index
 
         # A bucket narrows the scan; it does not prove equality. Distinct values can share a
@@ -581,6 +602,19 @@ def _copy_series(series: pd.Series) -> pd.Series:
     return copied
 
 
+def _snapshot_value(value: Any) -> Any:
+    try:
+        return deepcopy(value)
+    except TypeError:
+        if isinstance(value, Mapping):
+            return {deepcopy(name): _snapshot_value(child) for name, child in value.items()}
+        if isinstance(value, list):
+            return [_snapshot_value(child) for child in value]
+        if isinstance(value, tuple):
+            return tuple(_snapshot_value(child) for child in value)
+        raise
+
+
 def _hashable_key(value: Any) -> Any:
     """
     Return a hashable proxy that groups values :func:`_values_match_exact` would accept.
@@ -641,7 +675,7 @@ def _decode_numbers(value: Any) -> Any:
 
 def _read_csv(path: Path, *, required: Sequence[str]) -> tuple[list[str], list[tuple[int, dict[str, str]]], str]:
     try:
-        with path.open(encoding="utf-8", newline="") as handle:
+        with path.open(encoding="utf-8-sig", newline="") as handle:
             text = handle.read()
     except (OSError, UnicodeError) as error:
         raise TrajectoryLoadError(path, f"cannot read artifact: {error}") from error
@@ -704,11 +738,12 @@ def _decode_core_value(
     if name == "observation" and value.startswith("[truncated"):
         return value
 
+    literal = value.lstrip(" 	")
     try:
-        expression = _NonfiniteLiteralNames().visit(ast.parse(value, mode="eval"))
+        expression = _NonfiniteLiteralNames().visit(ast.parse(literal, mode="eval"))
         return ast.literal_eval(expression)
     except (ValueError, SyntaxError, TypeError, RecursionError) as error:
-        if not value or value[0] not in "[({\"'":
+        if not literal or literal[0] not in "[({\"'":
             return value
         raise TrajectoryLoadError(path, f"invalid {name} literal: {error}", row=row) from error
 
