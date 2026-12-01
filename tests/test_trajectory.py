@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 from ast import literal_eval
 from pathlib import Path
 from types import MappingProxyType
@@ -1209,6 +1210,7 @@ def test_numeric_record_projection_is_detached_and_lookup_stable(tmp_path):
         record.get("reward", decode_numbers=True, interpretation="typed")
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses filesystem permissions")
 @pytest.mark.parametrize("missing_ok", [False, True])
 def test_review_unsearchable_history_is_an_error(tmp_path: Path, missing_ok: bool) -> None:
     blocked = tmp_path / "blocked"
