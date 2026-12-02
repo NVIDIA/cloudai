@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import pathlib
 
 import cloudai.core
@@ -57,6 +58,8 @@ def _write_node_log(
 
 
 def test_nixl_ep_comparison_report_generates_html(slurm_system: cloudai.systems.slurm.SlurmSystem) -> None:
+    from bokeh.models import FactorRange
+
     tr1 = _nixl_ep_tr("NIXL.EP.No-expansion", 1)
     tr2 = _nixl_ep_tr("NIXL.EP.Single-expansion", 2)
 
@@ -76,6 +79,15 @@ def test_nixl_ep_comparison_report_generates_html(slurm_system: cloudai.systems.
 
     report.load_test_runs()
     assert len(report.trs) == 2
+
+    sweep_run = copy.deepcopy(report.trs[0])
+    sweep_run.step = 1
+    group = report.create_group([*report.trs, sweep_run])
+    charts = report.create_charts([group])
+    assert len(charts) == 6
+    for chart in charts:
+        assert isinstance(chart.x_range, FactorRange)
+        assert len(chart.x_range.factors) == len(set(chart.x_range.factors)) == 6
 
     tables = report.create_tables(report.group_test_runs())
     dispatch_combine_bandwidth_table = tables[0]
