@@ -13,6 +13,8 @@ description: Maintain PR metadata when creating or updating a PR and after each 
 
 Use the repository template and contributor guide. Give the title a component and a change (for example, `[MegatronRun] Metric observations`). Summarize what changed and why. Mention implementation details only when they help the reviewer.
 
+For bug fixes, explain the failure mechanism and its origin: a regression, a pre-existing defect exposed by new coverage or usage, or an upstream dependency change. Distinguish what introduced the bug from what revealed it, and link the introducing change or dependency version when verified. State uncertainty when the origin is unknown rather than guessing.
+
 In the test plan, list `CI` for routine automated checks. When `CI` is listed, do not also list checks already covered by it, including focused pytest runs, linting, or pre-commit checks. Add bullets only for verification beyond CI, distinct manual results, material failures, or coverage gaps. Keep commands and setup details when needed to reproduce a result. For example:
 
 - CI
