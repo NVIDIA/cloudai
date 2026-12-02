@@ -278,19 +278,17 @@ class Trajectory:
     ) -> tuple[list[TrajectoryRecord], list[dict[str, Any]]]:
         records = []
         flattened_rows = []
-        previous_step = -1
         steps = set()
 
         for row_number, row in rows:
             step = _read_step(row["step"], path, row_number)
-            if step <= previous_step:
+            if step in steps:
                 raise TrajectoryLoadError(
                     path,
-                    "steps must be unique and strictly increasing",
+                    "steps must be unique",
                     row=row_number,
                     step=step,
                 )
-            previous_step = step
             steps.add(step)
 
             record = cls._build_record(

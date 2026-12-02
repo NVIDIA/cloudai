@@ -194,6 +194,9 @@ def test_trajectory_keeps_the_order_steps_were_recorded_in(tmp_path: Path) -> No
 
     assert list(trajectory.dataframe["step"]) == [3, 1, 2]
     assert list(pd.read_csv(trajectory.output_path)["step"]) == [3, 1, 2]
+    loaded = Trajectory.load(tmp_path)
+    assert [record.step for record in loaded.records()] == [3, 1, 2]
+    assert [record["action"]["x"] for record in loaded.records()] == [3, 1, 2]
 
 
 def test_first_row_establishes_fixed_schema(tmp_path: Path) -> None:
@@ -699,7 +702,7 @@ def test_load_accepts_a_header_only_history(tmp_path: Path, with_metadata: bool)
             "trajectory.csv",
         ),
         (
-            "step,action,reward,observation\n2,{'ooo': 10},0.1,[10.0]\n1,{'ooo': 11},0.2,[20.0]\n",
+            "step,action,reward,observation\n2,{'ooo': 10},0.1,[10.0]\n1,{'ooo': 11},0.2,[20.0]\n2,{},0.3,[]\n",
             None,
             "trajectory.csv",
         ),
