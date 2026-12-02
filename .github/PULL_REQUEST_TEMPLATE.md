@@ -8,4 +8,4 @@
 
 ## Additional Notes
 
-<!-- Upgrade guidance, material limitations, or reviewer action. Otherwise use N/A. -->
+<!-- Breaking changes or critical nuances reviewers or users must know. Otherwise use N/A. -->

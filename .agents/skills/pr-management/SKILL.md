@@ -20,7 +20,7 @@ In the test plan, list `CI` for routine automated checks. When `CI` is listed, d
 - CI
 - Manual Slurm import completed in 34 seconds with a 20-minute limit.
 
-Use Additional Notes for upgrade guidance, material limitations, or reviewer action. Otherwise use `N/A`.
+Reserve Additional Notes for breaking changes or critical nuances reviewers or users must know. Routine recovery tips, implementation details, and statements that no migration is needed do not belong here. Otherwise use `N/A`.
 
 ## Labels and assignee
 
