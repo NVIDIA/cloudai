@@ -13,7 +13,7 @@ description: Maintain PR metadata when creating or updating a PR and after each 
 
 Use the repository template and contributor guide. Give the title a component and a change (for example, `[MegatronRun] Metric observations`). Summarize what changed and why. Mention implementation details only when they help the reviewer.
 
-In the test plan, list `CI` for routine automated checks. Add a bullet for each distinct manual result, material failure, or coverage gap. Keep commands and setup details when needed to reproduce a result. For example:
+In the test plan, list `CI` for routine automated checks. When `CI` is listed, do not also list checks already covered by it, including focused pytest runs, linting, or pre-commit checks. Add bullets only for verification beyond CI, distinct manual results, material failures, or coverage gaps. Keep commands and setup details when needed to reproduce a result. For example:
 
 - CI
 - Manual Slurm import completed in 34 seconds with a 20-minute limit.
