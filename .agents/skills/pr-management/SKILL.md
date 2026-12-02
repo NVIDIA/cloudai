@@ -23,4 +23,5 @@ Use Additional Notes for upgrade guidance, material limitations, or reviewer act
 ## Labels and assignee
 
 - Apply existing repository labels to the main change using their definitions. Flag stale labels after a scope change. Preserve existing labels unless asked to remove them, and create labels only on request.
+- Apply `compatibility-change` when users must account for a changed contract or behavior during an upgrade. A bug fix that restores intended behavior or recovers missing output does not require this label by itself; identify an actual compatibility impact before applying it.
 - Preserve assigned users. If the PR is still unassigned when updating it, assign its author by GitHub login when available.

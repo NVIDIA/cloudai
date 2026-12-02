@@ -31,7 +31,6 @@ This skill is a set of guidelines when working on workloads implementation
 
 ## Testing guidelines
 
-- Automated tests cover CloudAI framework Python code (such as configuration parsing, command generation, and result parsing), not Bash scripts or workload runtime Python code. Verify runtime changes manually when practical and report the result or coverage gap
 - Don't produce too many unit-tests covering a small feature. More tests != better
 - Prefer maintaining end-to-end tests (tests/test_acceptance.py). Cover distinct behavior and compatibility risks;
   avoid redundant cases rather than limiting the number of tests
