@@ -20,6 +20,7 @@ import pathlib
 import cloudai.core
 import cloudai.report_generator.comparison_report
 import cloudai.systems.slurm
+from cloudai.util.lazy_imports import lazy
 from cloudai.workloads.nixl_ep import NixlEPCmdArgs, NixlEPComparisonReport, NixlEPTestDefinition
 
 
@@ -58,8 +59,6 @@ def _write_node_log(
 
 
 def test_nixl_ep_comparison_report_generates_html(slurm_system: cloudai.systems.slurm.SlurmSystem) -> None:
-    from bokeh.models import FactorRange
-
     tr1 = _nixl_ep_tr("NIXL.EP.No-expansion", 1)
     tr2 = _nixl_ep_tr("NIXL.EP.Single-expansion", 2)
 
@@ -86,7 +85,7 @@ def test_nixl_ep_comparison_report_generates_html(slurm_system: cloudai.systems.
     charts = report.create_charts([group])
     assert len(charts) == 6
     for chart in charts:
-        assert isinstance(chart.x_range, FactorRange)
+        assert isinstance(chart.x_range, lazy.bokeh_models.FactorRange)
         assert len(chart.x_range.factors) == len(set(chart.x_range.factors)) == 6
 
     tables = report.create_tables(report.group_test_runs())
