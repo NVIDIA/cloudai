@@ -113,7 +113,8 @@ function process_results()
     local output_tokens_per_second_per_gpu=$(awk "BEGIN {printf \"%.2f\", $output_tokens_per_second / $total_gpus}")
     local request_throughput=$(grep "Request Throughput (per sec)" "$profile_path" | cut -d ',' -f 2)
     local request_count=$(grep "Request Count (count)" "$profile_path" | cut -d ',' -f 2)
-    grep ".*,.*,.*,.*" "$profile_path" > "$result_dir/$report_name"
+    # Summary metrics (including throughput) have only two columns.
+    grep ".*,.*" "$profile_path" > "$result_dir/$report_name"
     echo "Output tokens per second per gpu,$output_tokens_per_second_per_gpu,0,0,0,0,0,0,0,0,0,0,0" >> "$result_dir/$report_name"
     echo "Request throughput per second,$request_throughput,0,0,0,0,0,0,0,0,0,0,0" >> "$result_dir/$report_name"
     echo "Request count,$request_count,0,0,0,0,0,0,0,0,0,0,0" >> "$result_dir/$report_name"

@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -22,12 +23,15 @@ import pytest
 import cloudai.metrics
 import cloudai.report_generator.inference_report as inference_report
 import cloudai.util
+import cloudai.workloads.ai_dynamo
 from cloudai import TestRun
-from cloudai.core import METRIC_ERROR
+from cloudai.core import METRIC_ERROR, TestScenario
+from cloudai.report_generator.comparison_report import ComparisonReportConfig
 from cloudai.systems.slurm.slurm_system import SlurmSystem
 from cloudai.workloads.ai_dynamo import (
     AIDynamoArgs,
     AIDynamoCmdArgs,
+    AIDynamoComparisonReport,
     AIDynamoTestDefinition,
     AIPerf,
     AIPerfAccuracy,
@@ -204,6 +208,59 @@ def test_ai_dynamo_generate_report(slurm_system: SlurmSystem, ai_dynamo_tr: Test
     strategy = AIDynamoReportGenerationStrategy(slurm_system, ai_dynamo_tr)
     strategy.generate_report()
     assert True
+
+
+@pytest.mark.parametrize("summary_header", ["", "\nMetric,Value\n"])
+def test_genai_perf_processed_results_reach_comparison_report(
+    slurm_system: SlurmSystem, ai_dynamo_tr: TestRun, summary_header: str
+) -> None:
+    profile = ai_dynamo_tr.output_path / "profile_genai_perf.csv"
+    profile.write_text(
+        get_csv_content().replace(
+            "Output Token Throughput (tokens/sec),200", summary_header + "Output Token Throughput (tokens/sec),200"
+        )
+    )
+    script = Path(cloudai.workloads.ai_dynamo.__file__).with_name("genai_perf.sh").read_text()
+    # Exercise postprocessing without launching genai-perf or requiring a serving backend.
+    process_results = (
+        "function process_results()\n"
+        + script.split("function process_results()\n", 1)[1].split("\nfunction main()", 1)[0]
+    )
+    subprocess.run(
+        [
+            "bash",
+            "-c",
+            "log() { :; }\n" + process_results + "\nresult_dir=$1; report_name=genai_perf_report.csv; "
+            "gpus_per_node=8; process_results",
+            "genai-perf-postprocessing",
+            str(ai_dynamo_tr.output_path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    strategy = AIDynamoReportGenerationStrategy(slurm_system, ai_dynamo_tr)
+    result = strategy.parse_results()
+    assert result is not None
+    assert result.output_throughput == 200
+    assert result.completed == 50
+    assert result.request_throughput == 4
+    assert strategy.get_metric("genai_perf:Output Token Throughput (tokens/sec):avg") == 200
+
+    report = AIDynamoComparisonReport(
+        slurm_system,
+        TestScenario(name="comparison", test_runs=[ai_dynamo_tr]),
+        ai_dynamo_tr.output_path,
+        ComparisonReportConfig(enable=True),
+    )
+    df = report.extract_data_as_df(ai_dynamo_tr)
+    values = dict(zip(df["metric"], df["value"], strict=True))
+    assert values["Mean TTFT (ms)"] == 111.12
+    assert values["Mean TPOT (ms)"] == 12.34
+    assert values["Successful Prompts"] == 50
+    assert values["Throughput"] == 200
+    assert values["TPS/GPU"] == 25
 
 
 def test_ai_dynamo_get_metric_genai_perf(slurm_system: SlurmSystem, ai_dynamo_tr: TestRun) -> None:
