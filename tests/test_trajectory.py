@@ -14,13 +14,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from __future__ import annotations
+
+import csv
+import math
+import os
 from ast import literal_eval
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pandas as pd
 import pytest
 
+import cloudai.configurator.trajectory as trajectory_module
 from cloudai.configurator import Trajectory
 
 
@@ -490,3 +497,880 @@ def test_lookup_cost_does_not_grow_with_trajectory_length(tmp_path: Path) -> Non
     large = time.perf_counter() - start
 
     assert large < small * 3, f"lookup cost grew with length: {small:.4f}s -> {large:.4f}s over an 8x longer trajectory"
+
+
+def test_load_reconstructs_complete_trials_from_the_real_writer(tmp_path: Path) -> None:
+    written = Trajectory(iteration_dir=tmp_path)
+    for step, ooo in enumerate((10, 11), start=1):
+        written.append(
+            step=step,
+            action={"ooo": ooo},
+            reward=step / 10,
+            observation={"bus_bw": step * 10.0},
+            env_params={"workload": "bisection", "msg_size": 1024, "drop_rate": 0.003, "network.port": 100},
+            execution={"ticket": f"T-{step}"},
+        )
+    live = written.records()[0]
+    assert live["env_params"] == {
+        "workload": "bisection",
+        "msg_size": 1024,
+        "drop_rate": 0.003,
+        "network": {"port": 100},
+    }
+
+    original_files = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    loaded = Trajectory.load(tmp_path)
+    records = loaded.records()
+
+    assert [record.step for record in records] == [1, 2]
+    assert [record["action"] for record in records] == [{"ooo": 10}, {"ooo": 11}]
+    assert [record["reward"] for record in records] == [0.1, 0.2]
+    assert [record["observation"] for record in records] == [[10.0], [20.0]]
+    assert records[0]["env_params"] == {
+        "workload": "bisection",
+        "msg_size": "1024",
+        "drop_rate": "0.003",
+        "network": {"port": "100"},
+    }
+    assert records[0]["execution"] == {"ticket": "T-1"}
+    assert records[0].source == written.output_path
+    assert "observation.bus_bw" not in loaded.dataframe.columns
+
+    found = loaded.find(action={"ooo": 11})
+    assert found is not None
+    assert found["step"] == 2
+
+    assert loaded.dataframe["step"].tolist() == [record.step for record in loaded.records()]
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == original_files
+
+
+def test_load_preserves_source_metadata_until_an_explicit_projection(tmp_path: Path) -> None:
+    written = Trajectory(iteration_dir=tmp_path)
+    written.append(
+        step=1,
+        action={"ooo": 10},
+        reward=1.0,
+        observation=[100.0],
+        env_params={"label": "001", "msg_size": 1024, "drop_rate": 0.003},
+        source_row={"label": "001"},
+    )
+
+    loaded = Trajectory.load(tmp_path)
+    projected = loaded.records()[0].get("env_params", decode_numbers=True)
+
+    assert projected == {"label": 1, "msg_size": 1024, "drop_rate": 0.003}
+    assert loaded.records()[0]["env_params"] == {"label": "001", "msg_size": "1024", "drop_rate": "0.003"}
+    assert loaded.records()[0].get("env_params") == loaded.records()[0]["env_params"]
+    assert loaded.records()[0].get("source_row") == {"label": "001"}
+    assert loaded.records()[0]["source_row"] == {"label": "001"}
+
+
+def test_loaded_views_and_records_do_not_share_mutable_state(tmp_path: Path) -> None:
+    written = Trajectory(iteration_dir=tmp_path)
+    written.append(step=1, action={"values": [1, 2]}, reward=1.0, observation=[2.0], execution={"ticket": "T-1"})
+
+    loaded = Trajectory.load(tmp_path)
+    record = loaded.records()[0]
+
+    record["action"]["values"].append(3)
+    record["execution"]["ticket"] = "changed"
+
+    flat = loaded.dataframe
+    values: object = flat.at[0, "action.values"]
+    assert isinstance(values, list)
+    values.append(3)
+
+    serialized = loaded.dataframe
+    serialized.loc[0, "reward"] = 9.0
+
+    assert loaded.records()[0]["action"] == {"values": [1, 2]}
+    assert loaded.records()[0]["execution"] == {"ticket": "T-1"}
+
+    assert loaded.dataframe.loc[0, "action.values"] == [1, 2]
+    assert loaded.dataframe.loc[0, "reward"] == 1.0
+
+
+@pytest.mark.parametrize("domain", ["step", "action", "reward", "observation"])
+def test_inline_auxiliary_columns_cannot_change_core_values(tmp_path: Path, domain: str) -> None:
+    source = tmp_path / "trajectory.csv"
+    with source.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation", f"{domain}.extra"])
+        writer.writerow([1, {}, {}, {}, "auxiliary"])
+    original = source.read_bytes()
+
+    with pytest.raises(trajectory_module.TrajectoryLoadError, match="overlaps core domain") as failure:
+        Trajectory.load(source)
+
+    assert str(source) in str(failure.value)
+    assert domain in str(failure.value)
+    assert source.read_bytes() == original
+
+
+def test_load_accepts_an_explicit_csv_with_its_sibling_metadata(tmp_path: Path) -> None:
+    written = Trajectory(iteration_dir=tmp_path)
+    written.append(step=1, action={"ooo": 10}, reward=1.0, observation=[100.0], env_params={"workload": "bisection"})
+    csv_path = written.output_path.rename(tmp_path / "measurements.csv")
+
+    loaded = Trajectory.load(csv_path)
+    record = loaded.records()[0]
+
+    assert record.source == csv_path
+    assert record["env_params"] == {"workload": "bisection"}
+
+    with csv_path.open(newline="") as stream:
+        rows = list(csv.reader(stream))
+    with csv_path.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow([*rows[0], "env_params.inline_label", "info"])
+        writer.writerow([*rows[1], "001", "primary-inline"])
+    all_context = Trajectory.load(csv_path).records()[0]
+    assert all_context["env_params"] == {"workload": "bisection", "inline_label": "001"}
+    assert all_context["info"] == "primary-inline"
+    original_files = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    sidecar_only = Trajectory.load(csv_path, include_inline_metadata=False)
+    sidecar_record = sidecar_only.records()[0]
+    assert dict(sidecar_record) == dict(record)
+    assert sidecar_only.dataframe.equals(loaded.dataframe)
+    assert sidecar_record.source == csv_path and sidecar_record.step == record.step
+    assert sidecar_record.get("reward", interpretation="typed") == 1.0
+    assert sidecar_record.get("observation", interpretation="typed") == [100.0]
+    assert sidecar_record.get("reward", interpretation="column") == 1.0
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == original_files
+
+    csv_path.write_text("step,action,reward,observation,execution.ticket\n1,{},1,[],inline\n")
+    (tmp_path / "metadata.csv").write_text("step,execution.ticket\n1,sidecar\n")
+    original_files = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    with pytest.raises(trajectory_module.TrajectoryLoadError, match=r"metadata\.csv"):
+        Trajectory.load(csv_path, include_inline_metadata=False)
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == original_files
+
+
+@pytest.mark.parametrize("with_metadata", [False, True])
+def test_load_accepts_a_header_only_history(tmp_path: Path, with_metadata: bool) -> None:
+    (tmp_path / "trajectory.csv").write_text("step,action,reward,observation\n")
+    if with_metadata:
+        (tmp_path / "metadata.csv").write_text("step,env_params.workload\n")
+
+    loaded = Trajectory.load(tmp_path)
+
+    assert len(loaded) == 0
+    assert loaded.records() == ()
+    assert loaded.dataframe.empty
+
+
+@pytest.mark.parametrize(
+    ("core", "metadata", "artifact"),
+    [
+        (
+            "step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0]\n2,{'ooo': 11},0.2,[20.0]\n",
+            "step,env_params.workload\n1,bisection\n",
+            "metadata.csv",
+        ),
+        (
+            "step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0]\n",
+            "step,env_params.workload\n1,bisection\n1,many2one\n",
+            "metadata.csv",
+        ),
+        (
+            "step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0]\n",
+            "step,env_params.workload\n1,bisection\n2,many2one\n",
+            "metadata.csv",
+        ),
+        (
+            "step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0]\n",
+            "step,env_params.workload\ninvalid,bisection\n",
+            "metadata.csv",
+        ),
+        (
+            "step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0]\n1,{'ooo': 11},0.2,[20.0]\n",
+            None,
+            "trajectory.csv",
+        ),
+        (
+            "step,action,reward,observation\n2,{'ooo': 10},0.1,[10.0]\n1,{'ooo': 11},0.2,[20.0]\n",
+            None,
+            "trajectory.csv",
+        ),
+        ("step,action,reward,observation\n-1,{'ooo': 10},0.1,[10.0]\n", None, "trajectory.csv"),
+        ("step,action,reward,observation\ninvalid,{'ooo': 10},0.1,[10.0]\n", None, "trajectory.csv"),
+        ("step,reward,observation\n1,0.1,[10.0]\n", None, "trajectory.csv"),
+        ("step,action,reward,reward,observation\n1,{'ooo': 10},0.1,0.2,[10.0]\n", None, "trajectory.csv"),
+        (
+            "step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0]\n",
+            "step,env_params.workload,env_params.workload\n1,bisection,many2one\n",
+            "metadata.csv",
+        ),
+        (
+            "step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0]\n",
+            "env_params.workload\nbisection\n",
+            "metadata.csv",
+        ),
+        ("step,action,reward,observation\n1,{'ooo': 10},0.1\n", None, "trajectory.csv"),
+        ("step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0],extra\n", None, "trajectory.csv"),
+        ('step,action,reward,observation\n1,"unterminated\n', None, "trajectory.csv"),
+        pytest.param(
+            "step,action,reward,observation\n1,{},1,[]\n",
+            "step,execution..ticket\n1,T\n",
+            "metadata.csv",
+            id="empty-metadata-path",
+        ),
+        pytest.param(
+            "step,action,reward,observation\n1,{},1,[]\n",
+            "step,execution.ticket,execution.ticket.detail\n1,T,D\n",
+            "metadata.csv",
+            id="scalar-metadata-path",
+        ),
+        pytest.param(
+            "step,action,reward,observation\n1,{},1,[]\n",
+            "step,execution.ticket.detail,execution.ticket\n1,D,T\n",
+            "metadata.csv",
+            id="reverse-metadata-path",
+        ),
+        pytest.param(
+            "step,action,reward,observation,execution.ticket\n1,{},1,[],inline\n",
+            "step,execution.ticket\n1,sidecar\n",
+            "metadata.csv",
+            id="inline-sidecar-duplicate",
+        ),
+        pytest.param(
+            "step,action,reward,observation\n1,{1: 2},1,[]\n",
+            None,
+            "trajectory.csv",
+            id="non-string-action-key",
+        ),
+        pytest.param(
+            "step,action,reward,observation\n1,\"{'x': {'y': 1}, 'x.y': 2}\",1,[]\n",
+            None,
+            "trajectory.csv",
+            id="flattened-action-collision",
+        ),
+    ],
+)
+def test_load_rejects_inconsistent_artifacts_before_returning_history(
+    tmp_path: Path, core: str, metadata: str | None, artifact: str
+) -> None:
+    (tmp_path / "trajectory.csv").write_text(core)
+    if metadata is not None:
+        (tmp_path / "metadata.csv").write_text(metadata)
+    original_files = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    with pytest.raises(trajectory_module.TrajectoryLoadError, match=artifact) as failure:
+        Trajectory.load(tmp_path)
+
+    assert str(failure.value).startswith(f"Cannot load trajectory {tmp_path / artifact}:")
+    assert "row " in str(failure.value) or "step " in str(failure.value)
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == original_files
+
+
+@pytest.mark.parametrize("artifact", ["trajectory.csv", "metadata.csv"])
+def test_load_reports_unreadable_or_undecodable_artifact(tmp_path: Path, artifact: str) -> None:
+    (tmp_path / "trajectory.csv").write_text("step,action,reward,observation\n1,{'ooo': 10},0.1,[10.0]\n")
+    (tmp_path / artifact).write_bytes(b"\xff\xfe")
+
+    with pytest.raises(trajectory_module.TrajectoryLoadError, match=artifact):
+        Trajectory.load(tmp_path)
+
+
+def test_load_reports_missing_required_artifact(tmp_path: Path) -> None:
+    with pytest.raises(trajectory_module.TrajectoryLoadError, match=r"trajectory\.csv"):
+        Trajectory.load(tmp_path)
+
+
+def test_load_identifies_the_step_whose_metadata_is_missing(tmp_path: Path) -> None:
+    written = Trajectory(iteration_dir=tmp_path)
+    for step in (1, 2):
+        written.append(
+            step=step, action={"ooo": step}, reward=1.0, observation=[100.0], env_params={"workload": "bisection"}
+        )
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    (legacy / "trajectory.csv").write_bytes(written.output_path.read_bytes())
+    metadata = legacy / "metadata.csv"
+    metadata.write_text("step,env_params.workload\n1,bisection\n")
+
+    with pytest.raises(trajectory_module.TrajectoryLoadError) as failure:
+        Trajectory.load(legacy)
+
+    assert str(metadata) in str(failure.value)
+    assert "step 2" in str(failure.value)
+    assert "missing metadata row for trajectory step" in str(failure.value)
+
+
+def test_load_accepts_an_extensionless_csv_path(tmp_path: Path) -> None:
+    written = Trajectory(iteration_dir=tmp_path)
+    written.append(step=1, action={"ooo": 10}, reward=1.0, observation=[100.0])
+    source = written.output_path.rename(tmp_path / "history")
+
+    loaded = Trajectory.load(source)
+    record = loaded.records()[0]
+
+    assert record.source == source
+    assert record["action"] == {"ooo": 10}
+    assert loaded.output_path == source
+
+
+def test_load_rejects_a_history_without_an_observation_column(tmp_path: Path) -> None:
+    path = tmp_path / "trajectory.csv"
+    path.write_text("step,action,reward\n1,{'ooo': 10},0.1\n")
+    original = path.read_bytes()
+
+    with pytest.raises(trajectory_module.TrajectoryLoadError) as failure:
+        Trajectory.load(tmp_path)
+
+    assert str(failure.value) == f"Cannot load trajectory {path}: row 1, missing required columns: ['observation']"
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [("", ""), ("None", None), ("[]", []), ("[truncated observation]", "[truncated observation]")],
+)
+def test_load_preserves_present_observation_cells(tmp_path: Path, cell: str, expected: Any) -> None:
+    path = tmp_path / "trajectory.csv"
+    path.write_text("step,action,reward,observation\n1,{'ooo': 10},-1.0," + cell + "\n")
+    original = path.read_bytes()
+
+    record = Trajectory.load(tmp_path).records()[0]
+
+    assert record["observation"] == expected
+    assert record.get("observation", "fallback") == expected
+    assert record.get("observation", "fallback", decode_numbers=True) == expected
+    assert record["reward"] == -1.0
+    assert path.read_bytes() == original
+
+
+def test_load_accepts_large_writer_fields_and_restores_csv_reader_state(tmp_path: Path) -> None:
+    payload = "x" * 140000
+    written = Trajectory(iteration_dir=tmp_path)
+    written.append(step=1, action={"payload": payload}, reward=1.0, observation=[payload], logging={"payload": payload})
+    original_limit = csv.field_size_limit()
+    try:
+        csv.field_size_limit(4096)
+
+        loaded = Trajectory.load(tmp_path)
+
+        assert loaded.records()[0]["action"] == {"payload": payload}
+        assert loaded.records()[0]["observation"] == [payload]
+        assert loaded.records()[0]["logging"] == {"payload": payload}
+        assert loaded.dataframe["step"].tolist() == [record.step for record in loaded.records()]
+        assert csv.field_size_limit() == 4096
+
+        markerless = tmp_path / "markerless"
+        markerless.mkdir()
+        (markerless / Trajectory.file_name).write_bytes(written.output_path.read_bytes())
+        (markerless / Trajectory.metadata_file_name).write_text(f'step,logging.payload\n1,"{payload}",extra\n')
+
+        with pytest.raises(trajectory_module.TrajectoryLoadError, match="row 2, expected 2 fields, got 3"):
+            Trajectory.load(markerless)
+
+        assert csv.field_size_limit() == 4096
+    finally:
+        csv.field_size_limit(original_limit)
+
+
+def test_load_preserves_nested_nonfinite_numbers_from_the_real_writer(tmp_path: Path) -> None:
+    values = [float("nan"), float("inf"), float("-inf")]
+    written = Trajectory(iteration_dir=tmp_path)
+    written.append(step=1, action={"values": values}, reward={"values": values}, observation=values)
+
+    record = Trajectory.load(tmp_path).records()[0]
+
+    for decoded in (record["action"]["values"], record["reward"]["values"], record["observation"]):
+        assert math.isnan(decoded[0])
+        assert decoded[1:] == [float("inf"), float("-inf")]
+
+
+@pytest.mark.parametrize("expression", ["[unknown]", "[float('nan')]", "[nan.real]"])
+def test_load_rejects_expressions_outside_the_literal_contract(tmp_path: Path, expression: str) -> None:
+    with (tmp_path / "trajectory.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        writer.writerow([1, {}, 1.0, expression])
+
+    with pytest.raises(trajectory_module.TrajectoryLoadError):
+        Trajectory.load(tmp_path)
+
+
+def test_load_preserves_metadata_cell_line_endings_from_the_writer(tmp_path: Path) -> None:
+    note = "line1\r\nline2"
+    written = Trajectory(iteration_dir=tmp_path)
+    written.append(step=1, action={"ooo": 10}, reward=1.0, observation=[100.0], env_params={"note": note})
+    original_files = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    loaded = Trajectory.load(tmp_path)
+
+    assert loaded.records()[0]["env_params"] == {"note": note}
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == original_files
+
+
+def test_load_preserves_zero_based_legacy_history_and_metadata_identity(tmp_path: Path) -> None:
+    core_path = tmp_path / "trajectory.csv"
+    metadata_path = tmp_path / "metadata.csv"
+
+    with core_path.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation", "legacy.extra"])
+        writer.writerow([0, {"ooo": 10}, 1.0, [100.0], "legacy-0"])
+        writer.writerow([1, {"ooo": 11}, 2.0, [200.0], "legacy-1"])
+
+    with metadata_path.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "env_params.workload"])
+        writer.writerow([0, "thin"])
+        writer.writerow([1, "wide"])
+
+    original_files = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    loaded = Trajectory.load(tmp_path)
+
+    records = loaded.records()
+
+    assert [(record.step, record["env_params"]) for record in records] == [
+        (0, {"workload": "thin"}),
+        (1, {"workload": "wide"}),
+    ]
+    assert records[0]["action"] == {"ooo": 10}
+    for record in records:
+        assert list(record).count("step") == 1
+        assert len(record) == len(set(record)) == len(dict(record))
+        assert list(record.items()).count(("step", record.step)) == 1
+    assert [record.get("step", decode_numbers=True) for record in records] == [0, 1]
+    assert loaded.dataframe["legacy.extra"].tolist() == ["legacy-0", "legacy-1"]
+
+    found = loaded.find(action={"ooo": 10}, env_params={"workload": "thin"})
+    assert found is not None
+    assert found["step"] == 0
+
+    assert loaded.dataframe["step"].tolist() == [record.step for record in loaded.records()]
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == original_files
+
+
+@pytest.fixture(params=[False, True], ids=["live", "loaded"])
+def readonly_record(request: pytest.FixtureRequest, tmp_path: Path):
+    expected = {
+        "step": 1,
+        "action": {"values": ["1", "2.5", "auto"], "label": "001"},
+        "reward": 0.5,
+        "observation": [2.0],
+        "env_params": {"message_size": "1024"},
+        "execution": {"ticket": "T-1"},
+        "source": {"archive": "prior"},
+    }
+
+    def create():
+        trajectory = Trajectory(iteration_dir=tmp_path)
+        trajectory.append(**expected)
+        if request.param:
+            trajectory = Trajectory.load(tmp_path)
+
+        return trajectory.records()[0], MappingProxyType(expected)
+
+    return create
+
+
+def test_record_reads_match_a_readonly_dictionary(readonly_record, tmp_path: Path) -> None:
+    record, expected = readonly_record()
+
+    assert record.source == tmp_path / "trajectory.csv"
+    assert record["source"] == {"archive": "prior"}
+    assert dict(record) == {**record} == expected
+    assert record == expected and expected == record
+    assert list(record) == list(record.keys()) == list(expected)
+    assert list(record.items()) == list(expected.items())
+    assert list(record.values()) == list(expected.values())
+    assert len(record) == len(expected) and bool(record) == bool(expected)
+    for key in expected:
+        assert key in record and record[key] == record.get(key) == expected[key]
+    for missing in ("missing", "row"):
+        assert missing not in record and record.get(missing) is None
+        assert record.get(missing, "fallback") == "fallback"
+        with pytest.raises(KeyError, match=missing):
+            _ = record[missing]
+
+    assert record.get("env_params", decode_numbers=True) == {"message_size": 1024}
+    assert record.get("action", decode_numbers=True) == {"values": [1, 2.5, "auto"], "label": 1}
+    assert record["env_params"] == {"message_size": "1024"}
+
+    fallback = {"label": "001", "values": ["2"]}
+    assert record.get("missing", fallback) is fallback
+    assert record.get("missing", fallback, decode_numbers=True) is fallback
+    assert fallback == {"label": "001", "values": ["2"]}
+    assert record.get("missing", "001", decode_numbers=True) == "001"
+    assert record.get("missing", decode_numbers=True) is None
+    assert record.get("step", decode_numbers=True) == record.step
+    assert record.get("env_params", decode_numbers=False) == record["env_params"]
+
+
+def test_record_rejects_writes_and_returns_detached_nested_values(
+    readonly_record,
+) -> None:
+    record, expected = readonly_record()
+    writable: Any = record
+
+    with pytest.raises(TypeError):
+        writable["reward"] = 7.0
+    with pytest.raises(TypeError):
+        del writable["reward"]
+    for mutator in ("clear", "pop", "popitem", "setdefault", "update"):
+        assert not hasattr(record, mutator)
+
+    for detached in (
+        record["action"],
+        record.get("action"),
+        record.get("action", decode_numbers=True),
+        dict(record.items())["action"],
+        list(record.values())[1],
+        dict(record)["action"],
+        {**record}["action"],
+    ):
+        assert isinstance(detached, dict)
+        detached["values"].append(3)
+        assert record == expected
+
+
+@pytest.mark.parametrize("source_kind", ["directory", "file"])
+@pytest.mark.parametrize("artifact", ["absent", "metadata-only", "partial", "broken-metadata"])
+def test_optional_history_is_empty_only_when_all_artifacts_are_absent(
+    tmp_path: Path, source_kind: str, artifact: str
+) -> None:
+    source = tmp_path if source_kind == "directory" else tmp_path / "trajectory.csv"
+    if artifact == "metadata-only":
+        (tmp_path / "metadata.csv").write_text("step\n1\n")
+    elif artifact == "partial":
+        (tmp_path / "trajectory.csv").write_text("step,action,reward,observation\n1,")
+    elif artifact == "broken-metadata":
+        (tmp_path / "metadata.csv").symlink_to(tmp_path / "missing.csv")
+    before = sorted(path.name for path in tmp_path.iterdir())
+
+    if artifact == "absent":
+        with pytest.raises(trajectory_module.TrajectoryLoadError):
+            Trajectory.load(source)
+        loaded = Trajectory.load(source, missing_ok=True)
+        assert loaded.records() == ()
+        assert loaded.dataframe.empty
+        with pytest.raises(RuntimeError, match="read-only"):
+            loaded.append(step=1, action={}, reward=1.0, observation=[])
+    else:
+        with pytest.raises(trajectory_module.TrajectoryLoadError):
+            Trajectory.load(source, missing_ok=True)
+    assert sorted(path.name for path in tmp_path.iterdir()) == before
+
+
+def test_concurrent_large_csv_loads_restore_process_field_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+
+    directories = [tmp_path / "first", tmp_path / "second"]
+    for directory in directories:
+        directory.mkdir()
+        with (directory / Trajectory.file_name).open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["step", "action", "reward", "observation", "note"])
+            writer.writerow([1, {"x": 1}, 10, [1.0], "x" * 200000])
+    reader = csv.reader
+    first_inside, second_started, second_inside, first_finished = Event(), Event(), Event(), Event()
+    ambient_limit = csv.field_size_limit()
+    baseline_limit = 64
+
+    def scheduled_reader(*args, **kwargs):
+        if current_thread().name.endswith("_0"):
+            first_inside.set()
+            assert second_started.wait(5)
+            second_inside.wait(1)
+        else:
+            second_inside.set()
+            assert first_finished.wait(5)
+        return reader(*args, **kwargs)
+
+    def load(index: int):
+        if index:
+            second_started.set()
+        try:
+            return [record.step for record in Trajectory.load(directories[index]).records()]
+        finally:
+            if not index:
+                first_finished.set()
+
+    try:
+        csv.field_size_limit(baseline_limit)
+        with monkeypatch.context() as scheduling:
+            scheduling.setattr(csv, "reader", scheduled_reader)
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="trajectory-reader") as pool:
+                first = pool.submit(load, 0)
+                assert first_inside.wait(5)
+                second = pool.submit(load, 1)
+                assert first.result(timeout=10) == [1]
+                assert second.result(timeout=10) == [1]
+        assert csv.field_size_limit() == baseline_limit
+    finally:
+        csv.field_size_limit(ambient_limit)
+
+
+@pytest.mark.parametrize(
+    ("action", "reward", "observation"),
+    [(7, {"objective": 1.0}, (1, 2)), ({"ooo": 1}, -1.0, [-1.0]), ({"ooo": 2}, 0.0, 2.0)],
+)
+def test_supported_legacy_core_values_do_not_require_metadata(tmp_path, action, reward, observation):
+    source = tmp_path / "trajectory.csv"
+    with source.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        writer.writerow([1, repr(action), repr(reward), repr(observation)])
+    before = source.read_bytes()
+    record = Trajectory.load(source).records()[0]
+    assert record["action"] == action
+    assert record["reward"] == reward
+    assert record["observation"] == observation
+    assert set(record) == {"step", "action", "reward", "observation"}
+    assert source.read_bytes() == before
+    assert not (tmp_path / "metadata.csv").exists()
+
+
+@pytest.mark.parametrize(
+    ("reward", "observation", "typed_reward", "typed_observation", "column_reward", "column_observation"),
+    [
+        ("1", "hello", 1.0, ValueError, 1, ["fallback"]),
+        ("1", "'hello'", 1.0, "hello", 1, "hello"),
+        ("1", "2", 1.0, 2, 1, ["fallback"]),
+        ("NaN", "[nan]", float("nan"), ValueError, float("nan"), ["fallback"]),
+        ("'NaN'", "[]", ValueError, [], "'NaN'", []),
+        ("'3'", "[]", ValueError, [], "'3'", []),
+        ("N/A", "[truncated observation]", ValueError, ValueError, float("nan"), ["fallback"]),
+        ("", "2", ValueError, 2, float("nan"), ["fallback"]),
+    ],
+    ids=[
+        "bare-label",
+        "quoted-label",
+        "scalar-column",
+        "nonfinite-literal",
+        "quoted-NaN",
+        "quoted-number",
+        "NA-truncated",
+        "empty-reward",
+    ],
+)
+def test_record_interpretations_preserve_cell_and_column_boundaries(
+    tmp_path, reward, observation, typed_reward, typed_observation, column_reward, column_observation
+):
+    source = tmp_path / "trajectory.csv"
+    with source.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        writer.writerow([0, "{}", reward, observation])
+    record = Trajectory.load(source).records()[0]
+    original_default = repr(dict(record))
+    source.write_text("producer replaced this file after the snapshot")
+    if typed_reward is ValueError:
+        with pytest.raises(ValueError):
+            record.get("reward", interpretation="typed")
+    else:
+        actual = record.get("reward", interpretation="typed")
+        if math.isnan(typed_reward):
+            assert math.isnan(actual)
+        else:
+            assert actual == typed_reward
+    if typed_observation is ValueError:
+        with pytest.raises(ValueError):
+            record.get("observation", interpretation="typed")
+    else:
+        assert record.get("observation", interpretation="typed") == typed_observation
+    actual_column = record.get("reward", interpretation="column")
+    if isinstance(column_reward, float) and math.isnan(column_reward):
+        assert math.isnan(actual_column)
+    else:
+        assert actual_column == column_reward
+    assert record.get("observation", ["fallback"], interpretation="column_literal") == column_observation
+    assert record.get("action", interpretation="typed") == {}
+    assert repr(dict(record)) == original_default
+    assert source.read_text() == "producer replaced this file after the snapshot"
+
+
+def test_numeric_record_projection_is_detached_and_lookup_stable(tmp_path):
+    source = tmp_path / "trajectory.csv"
+    source.write_text("step,action,reward,observation\n1,{},'010',[]\n")
+    (tmp_path / "metadata.csv").write_text("step,env_params.x,env_params.label\n1,nan,001\n")
+    record = Trajectory.load(source).records()[0]
+    first = record.get("env_params", decode_numbers=True)
+    second = record.get("env_params", decode_numbers=True)
+    values = {(("x", first["x"]),): 1.0}
+    assert values[(("x", second["x"]),)] == 1.0
+    first["x"] = "caller mutation"
+    first["label"] = 999
+    projected = record.get("env_params", decode_numbers=True)
+    assert math.isnan(projected["x"]) and projected["label"] == 1
+    assert record["env_params"] == {"x": "nan", "label": "001"}
+    assert record.get("reward", decode_numbers=True) == 10
+    assert record.get("reward", decode_numbers=True, interpretation="column") == "'010'"
+    assert record.get("reward", decode_numbers=True) == 10
+    with pytest.raises(ValueError):
+        record.get("reward", decode_numbers=True, interpretation="typed")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses filesystem permissions")
+@pytest.mark.parametrize("missing_ok", [False, True])
+def test_review_unsearchable_history_is_an_error(tmp_path: Path, missing_ok: bool) -> None:
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    source = blocked / "trajectory.csv"
+    source.write_text("step,action,reward,observation\n1,{},1,[]\n")
+    blocked.chmod(0)
+    try:
+        with pytest.raises(trajectory_module.TrajectoryLoadError) as failure:
+            Trajectory.load(source, missing_ok=missing_ok)
+        assert str(source) in str(failure.value)
+        assert isinstance(failure.value.__cause__, PermissionError)
+    finally:
+        blocked.chmod(0o700)
+
+
+@pytest.mark.parametrize("boundary", ["source-kind", "sidecar-presence"])
+def test_review_filesystem_probe_errors_are_typed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    source = tmp_path / "trajectory.csv"
+    source.write_text("step,action,reward,observation\n1,{},1,[]\n")
+    denied = source if boundary == "source-kind" else tmp_path / "metadata.csv"
+    operation = "is_dir" if boundary == "source-kind" else "lstat"
+    original = getattr(Path, operation)
+
+    def deny_artifact(path, *args, **kwargs):
+        if path == denied:
+            raise PermissionError("artifact status denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, operation, deny_artifact)
+    with pytest.raises(trajectory_module.TrajectoryLoadError) as failure:
+        Trajectory.load(source, missing_ok=True)
+    assert str(denied) in str(failure.value)
+    assert isinstance(failure.value.__cause__, PermissionError)
+
+
+@pytest.mark.parametrize(("query", "step"), [({"x": 1}, 1), ({"y": 2}, 2)])
+def test_review_loaded_actions_with_different_fields_remain_searchable(tmp_path: Path, query, step: int) -> None:
+    source = tmp_path / "trajectory.csv"
+    with source.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        for index, action in enumerate(({"x": 1}, {"y": 2}, {"x": 1.0}), start=1):
+            writer.writerow([index, action, index, []])
+    before = source.read_bytes()
+    loaded = Trajectory.load(source)
+    for _ in range(2):
+        found = loaded.find(action=query)
+        assert found is not None and found["step"] == step
+    floating = loaded.find(action={"x": 1.0})
+    assert floating is not None and floating["step"] == 3
+    assert loaded.find(action={"x": True}) is None
+    assert loaded.find(action={"unknown": 1}) is None
+    with pytest.raises(RuntimeError, match="read-only"):
+        loaded.append(step=4, action=query, reward=1, observation=[])
+    assert source.read_bytes() == before
+
+
+def test_review_mapping_observation_is_snapshotted_without_changing_csv(tmp_path: Path) -> None:
+    values = {"rate": 10}
+    trajectory = Trajectory(iteration_dir=tmp_path)
+    returned = trajectory.append(step=1, action={"x": 1}, reward=1, observation=MappingProxyType(values))
+    values["rate"] = 20
+    assert returned["observation.rate"] == 10
+    assert trajectory.dataframe.loc[0, "observation.rate"] == 10
+    assert trajectory.records()[0]["observation"] == {"rate": 10}
+    with trajectory.output_path.open(newline="") as stream:
+        assert list(csv.DictReader(stream)) == [
+            {"step": "1", "action": "{'x': 1}", "reward": "1", "observation": "[10]"}
+        ]
+    assert Trajectory.load(tmp_path).records()[0]["observation"] == [10]
+    assert not trajectory.metadata_path.exists()
+    assert trajectory.find(action={"unknown": 1}) is None
+    trajectory.append(step=2, action={"x": 2}, reward=2, observation={"rate": 20})
+    assert len(trajectory) == 2
+    found = trajectory.find(action={"x": 2})
+    assert found is not None and found["step"] == 2
+
+
+@pytest.mark.parametrize("observation_kind", ["namedtuple", "cycle"])
+def test_review_successful_snapshot_copying_keeps_supported_container_shapes(
+    tmp_path: Path, observation_kind: str
+) -> None:
+    from typing import NamedTuple
+
+    class Observation(NamedTuple):
+        rate: int
+
+    observation: Any = Observation(10) if observation_kind == "namedtuple" else []
+    if observation_kind == "cycle":
+        observation.append(observation)
+    trajectory = Trajectory(iteration_dir=tmp_path)
+    trajectory.append(step=1, action={}, reward=1, observation=observation)
+    copied = trajectory.records()[0]["observation"]
+    assert type(copied) is type(observation)
+    assert copied is not observation
+    if observation_kind == "cycle":
+        assert copied[0] is copied
+    else:
+        assert copied.rate == 10
+
+
+def test_review_snapshot_refusal_precedes_publication_and_allows_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trajectory = Trajectory(iteration_dir=tmp_path)
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    def refuse_snapshot(*args, **kwargs):
+        raise TypeError("snapshot refused")
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(trajectory_module, "TrajectoryRecord", refuse_snapshot)
+        with pytest.raises(TypeError, match="snapshot refused"):
+            trajectory.append(step=1, action={"x": 1}, reward=1, observation=[], env_params={"label": "001"})
+    assert len(trajectory) == 0
+    assert trajectory.records() == ()
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+    trajectory.append(step=1, action={"x": 1}, reward=1, observation=[], env_params={"label": "001"})
+    assert len(trajectory) == 1
+    assert dict(Trajectory.load(tmp_path).records()[0]) == {
+        "step": 1,
+        "action": {"x": 1},
+        "reward": 1,
+        "observation": [],
+        "env_params": {"label": "001"},
+    }
+
+
+@pytest.mark.parametrize("bom_artifact", [None, "trajectory.csv", "metadata.csv"])
+def test_review_utf8_artifacts_join_without_rewriting_bytes(tmp_path: Path, bom_artifact: str | None) -> None:
+    for name, text in (
+        ("trajectory.csv", "step,action,reward,observation\n1,{},1,[]\n"),
+        ("metadata.csv", "step,execution.label\n1,café\n"),
+    ):
+        (tmp_path / name).write_text(text, encoding="utf-8-sig" if name == bom_artifact else "utf-8")
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    record = Trajectory.load(tmp_path).records()[0]
+    assert record.step == 1
+    assert record["execution"] == {"label": "café"}
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize(
+    ("cell", "expected"),
+    [(" \t{'rate': 10}", {"rate": 10}), (" \t[unknown]", ValueError), (" \tstatus", " \tstatus")],
+)
+def test_review_indented_cells_share_literal_and_refusal_rules(tmp_path: Path, cell: str, expected: Any) -> None:
+    source = tmp_path / "trajectory.csv"
+    with source.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        writer.writerow([1, {}, 1, cell])
+    before = source.read_bytes()
+    if expected is ValueError:
+        with pytest.raises(trajectory_module.TrajectoryLoadError) as failure:
+            Trajectory.load(source)
+        assert str(source) in str(failure.value) and "row 2" in str(failure.value)
+    else:
+        assert Trajectory.load(source).records()[0]["observation"] == expected
+    assert source.read_bytes() == before

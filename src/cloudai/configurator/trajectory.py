@@ -18,17 +18,117 @@
 
 from __future__ import annotations
 
+import ast
 import csv
+import io
 import logging
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from copy import deepcopy
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from cloudai.util.lazy_imports import lazy
 
 if TYPE_CHECKING:
     import pandas as pd
+
+
+class TrajectoryLoadError(RuntimeError):  # noqa: D101
+    def __init__(
+        self,
+        path: Path,
+        reason: str,
+        *,
+        row: int | None = None,
+        step: int | None = None,
+    ) -> None:
+        location = f"row {row}, " if row is not None else ""
+        location += f"step {step}, " if step is not None else ""
+        super().__init__(f"Cannot load trajectory {path}: {location}{reason}")
+
+
+class _NonfiniteLiteralNames(ast.NodeTransformer):
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        if node.id in ("nan", "inf"):
+            return ast.copy_location(ast.Constant(float(node.id)), node)
+        return node
+
+
+@dataclass(frozen=True, eq=False)
+class TrajectoryRecord(Mapping[str, Any]):  # noqa: D101
+    step: int
+    source: Path
+    _domains: Mapping[str, Any]
+    row: int | None = None
+    _typed_values: Mapping[str, Any] | None = dataclass_field(default=None, init=False, repr=False, compare=False)
+    _typed_errors: Mapping[str, str] | None = dataclass_field(default=None, init=False, repr=False, compare=False)
+    _column_values: Mapping[str, Any] | None = dataclass_field(default=None, init=False, repr=False, compare=False)
+    _column_literals: Mapping[str, Any] | None = dataclass_field(default=None, init=False, repr=False, compare=False)
+    _numeric_values: dict[tuple[str, str | None], Any] = dataclass_field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:  # noqa: D105
+        object.__setattr__(self, "_domains", _snapshot_value(self._domains))
+
+    def __getitem__(self, key: str) -> Any:  # noqa: D105
+        return self.step if key == "step" else deepcopy(self._domains[key])
+
+    def __iter__(self) -> Iterator[str]:  # noqa: D105
+        yield "step"
+        yield from (name for name in self._domains if name != "step")
+
+    def __len__(self) -> int:  # noqa: D105
+        return len(self._domains) + ("step" not in self._domains)
+
+    def get(
+        self,
+        key: str,
+        default: Any = None,
+        *,
+        decode_numbers: bool = False,
+        interpretation: Literal["typed", "column", "column_literal"] | None = None,
+    ) -> Any:
+        try:
+            value = self[key]
+        except KeyError:
+            return default
+
+        if interpretation is not None:
+            supported = (
+                (interpretation == "typed" and key in ("action", "reward", "observation"))
+                or (interpretation == "column" and key == "reward")
+                or (interpretation == "column_literal" and key in ("action", "observation"))
+            )
+            if not supported:
+                raise ValueError(f"Unsupported trajectory interpretation {interpretation!r} for {key!r}")
+            if self._typed_values is None:
+                raise ValueError("Trajectory interpretations require a loaded CSV record")
+            if interpretation == "typed":
+                if self._typed_errors is not None and key in self._typed_errors:
+                    raise ValueError(self._typed_errors[key])
+                value = deepcopy(self._typed_values[key])
+            else:
+                projection = cast(
+                    Mapping[str, Any],
+                    self._column_values if interpretation == "column" else self._column_literals,
+                )
+                if key not in projection:
+                    return default
+                value = deepcopy(projection[key])
+
+        if not decode_numbers:
+            return value
+
+        cache_key = (key, interpretation)
+        if cache_key not in self._numeric_values:
+            self._numeric_values[cache_key] = _decode_numbers(value)
+
+        return deepcopy(self._numeric_values[cache_key])
 
 
 class Trajectory:
@@ -38,6 +138,7 @@ class Trajectory:
     metadata_file_name = "metadata.csv"
     _core_fields = ("step", "action", "reward", "observation")
     _core_domains = frozenset(_core_fields)
+    _csv_read_lock = threading.Lock()
 
     def __init__(
         self,
@@ -59,11 +160,235 @@ class Trajectory:
         )
         self._find_index: dict[tuple[str, ...], dict[tuple, list[int]]] = {}
         self._frame_dirty = False
+        self._records: list[TrajectoryRecord | None] = [None] * len(self._rows)
+        self._source_path: Path | None = None
         logging.debug(
             "Initializing Trajectory: entries=%s, columns=%s.",
             len(self),
             list(self._dataframe.columns),
         )
+
+    @classmethod
+    def load(
+        cls,
+        source: str | Path,
+        *,
+        missing_ok: bool = False,
+        include_inline_metadata: bool = True,
+    ) -> Trajectory:
+        source = Path(source)
+        path, sidecar, artifact_present = cls._locate_artifacts(source)
+        loaded = cls(iteration_dir=path.parent)
+        loaded._source_path = path
+        if missing_ok and not any(artifact_present.values()):
+            return loaded
+        columns, rows, original_text = _read_csv(path, required=cls._core_fields)
+        metadata_rows = cls._read_metadata(sidecar) if artifact_present[sidecar] else None
+        records, flattened_rows = cls._load_records(path, rows, sidecar, metadata_rows)
+        inferred_columns = lazy.pd.read_csv(io.StringIO(original_text), usecols=["action", "reward", "observation"])
+        for position, record in enumerate(records):
+            if not include_inline_metadata:
+                domains = {name: record[name] for name in cls._core_fields if name != "step"}
+                sidecar_values = {
+                    name: value
+                    for name, value in (metadata_rows[record.step][1] if metadata_rows is not None else {}).items()
+                    if name != "step"
+                }
+                for name, value in sidecar_values.items():
+                    _set_domain(domains, name, value, sidecar, record.step)
+                record = TrajectoryRecord(record.step, record.source, domains, record.row)
+                records[position] = record
+                flattened_rows[position] = _flatten_record(record)
+
+            original_row = rows[position][1]
+            typed_values = {}
+            typed_errors = {}
+            for name in ("action", "reward", "observation"):
+                try:
+                    typed_values[name] = (
+                        float(original_row[name]) if name == "reward" else ast.literal_eval(original_row[name])
+                    )
+                except (ValueError, SyntaxError, TypeError, RecursionError) as error:
+                    typed_errors[name] = f"Cannot interpret {name} at {path}, row {record.row}: {error}"
+            column_values = {
+                name: inferred_columns[name].iloc[position] for name in ("action", "reward", "observation")
+            }
+            column_literals = {}
+            for name in ("action", "observation"):
+                value = column_values[name]
+                if isinstance(value, str):
+                    with suppress(ValueError, SyntaxError, TypeError, RecursionError):
+                        column_literals[name] = ast.literal_eval(value)
+            object.__setattr__(record, "_typed_values", typed_values)
+            object.__setattr__(record, "_typed_errors", typed_errors)
+            object.__setattr__(record, "_column_values", column_values)
+            object.__setattr__(record, "_column_literals", column_literals)
+        loaded._rows = deepcopy(flattened_rows)
+        loaded._records = list(records)
+        loaded._dataframe = lazy.pd.DataFrame(flattened_rows, dtype=object)
+        if not flattened_rows:
+            loaded._dataframe = lazy.pd.DataFrame(
+                columns=columns if include_inline_metadata else [name for name in columns if name in cls._core_fields]
+            )
+        return loaded
+
+    @classmethod
+    def _locate_artifacts(cls, source: Path) -> tuple[Path, Path, dict[Path, bool]]:
+        try:
+            path = source / cls.file_name if source.is_dir() else source
+        except OSError as error:
+            raise TrajectoryLoadError(source, f"cannot inspect artifact: {error}") from error
+        sidecar = path.parent / cls.metadata_file_name
+        artifact_present: dict[Path, bool] = {}
+        for candidate in (path, sidecar):
+            try:
+                candidate.lstat()
+            except FileNotFoundError:
+                artifact_present[candidate] = False
+            except OSError as error:
+                raise TrajectoryLoadError(candidate, f"cannot inspect artifact: {error}") from error
+            else:
+                artifact_present[candidate] = True
+        return path, sidecar, artifact_present
+
+    @classmethod
+    def _read_metadata(cls, path: Path) -> dict[int, tuple[int, dict[str, str]]]:
+        columns, rows, _ = _read_csv(path, required=("step",))
+        for column in columns:
+            if column != "step" and column.split(".", maxsplit=1)[0] in cls._core_domains:
+                raise TrajectoryLoadError(path, f"metadata overlaps core domain: {column}", row=1)
+
+        entries = {}
+        for row_number, row in rows:
+            step = _read_step(row["step"], path, row_number)
+            if step in entries:
+                raise TrajectoryLoadError(path, "duplicate metadata step", row=row_number, step=step)
+            entries[step] = row_number, row
+
+        return entries
+
+    @classmethod
+    def _load_records(
+        cls,
+        path: Path,
+        rows: list[tuple[int, dict[str, str]]],
+        sidecar: Path,
+        metadata_rows: dict[int, tuple[int, dict[str, str]]] | None,
+    ) -> tuple[list[TrajectoryRecord], list[dict[str, Any]]]:
+        records = []
+        flattened_rows = []
+        previous_step = -1
+        steps = set()
+
+        for row_number, row in rows:
+            step = _read_step(row["step"], path, row_number)
+            if step <= previous_step:
+                raise TrajectoryLoadError(
+                    path,
+                    "steps must be unique and strictly increasing",
+                    row=row_number,
+                    step=step,
+                )
+            previous_step = step
+            steps.add(step)
+
+            record = cls._build_record(
+                path,
+                row_number,
+                row,
+                step=step,
+                sidecar=sidecar,
+                metadata_rows=metadata_rows,
+            )
+            try:
+                flattened_row = _flatten_record(record)
+            except (TypeError, ValueError) as error:
+                raise TrajectoryLoadError(path, str(error), row=row_number, step=step) from error
+            flattened_rows.append(flattened_row)
+            records.append(record)
+
+        unmatched = set(metadata_rows or {}) - steps
+        if unmatched:
+            step = min(unmatched)
+            raise TrajectoryLoadError(
+                sidecar,
+                "metadata step has no trajectory row",
+                row=(metadata_rows or {})[step][0],
+                step=step,
+            )
+
+        return records, flattened_rows
+
+    @classmethod
+    def _build_record(
+        cls,
+        path: Path,
+        row_number: int,
+        row: dict[str, str],
+        *,
+        step: int,
+        sidecar: Path,
+        metadata_rows: dict[int, tuple[int, dict[str, str]]] | None,
+    ) -> TrajectoryRecord:
+        domains = {
+            name: _decode_core_value(row[name], path, row_number, name) for name in cls._core_fields if name != "step"
+        }
+        extra = {name: value for name, value in row.items() if name not in cls._core_fields}
+
+        for name in extra:
+            domain = name.split(".", maxsplit=1)[0]
+            if domain in cls._core_domains:
+                raise TrajectoryLoadError(
+                    path,
+                    f"metadata overlaps core domain: {name}",
+                    row=row_number,
+                    step=step,
+                )
+
+        source_paths = {name: path for name in extra}
+
+        if metadata_rows is not None:
+            if step not in metadata_rows:
+                raise TrajectoryLoadError(sidecar, "missing metadata row for trajectory step", step=step)
+            metadata_row_number, metadata_row = metadata_rows[step]
+            for name, value in metadata_row.items():
+                if name != "step":
+                    if name in extra:
+                        raise TrajectoryLoadError(
+                            sidecar,
+                            f"duplicate metadata field: {name}",
+                            row=metadata_row_number,
+                            step=step,
+                        )
+                    extra[name] = value
+                    source_paths[name] = sidecar
+
+        for name, value in extra.items():
+            _set_domain(domains, name, value, source_paths[name], step)
+
+        return TrajectoryRecord(step, path, domains, row_number)
+
+    def _record_at(self, index: int) -> TrajectoryRecord:
+        row = self._rows[index]
+        record = self._records[index]
+        existing = {} if record is None else record._domains
+        missing = {
+            name: value
+            for name, value in row.items()
+            if name != "step" and name.split(".", maxsplit=1)[0] not in existing
+        }
+        if record is None or missing:
+            domains = dict(existing)
+            for name, value in missing.items():
+                _set_domain(domains, name, value, self.output_path, row["step"])
+            source = self.output_path if record is None else record.source
+            source_row = None if record is None else record.row
+            record = TrajectoryRecord(row["step"], source, domains, source_row)
+            self._records[index] = record
+        return record
+
+    def records(self) -> tuple[TrajectoryRecord, ...]:
+        return deepcopy(tuple(self._record_at(index) for index in range(len(self._rows))))
 
     def __len__(self) -> int:
         """Return the number of trajectory rows."""
@@ -78,7 +403,7 @@ class Trajectory:
     @property
     def output_path(self) -> Path:
         """Return the trajectory CSV path."""
-        return self._iteration_dir / self.file_name
+        return self._source_path if self._source_path is not None else self._iteration_dir / self.file_name
 
     @property
     def metadata_path(self) -> Path:
@@ -95,6 +420,8 @@ class Trajectory:
         **values: object,
     ) -> pd.Series:
         """Flatten, persist, and store one trajectory row."""
+        if self._source_path is not None:
+            raise RuntimeError("loaded trajectory is read-only")
         self._validate_step(step)
         if self._rows and step <= self._rows[-1]["step"]:
             raise ValueError(f"trajectory steps must increase: last step is {self._rows[-1]['step']}, got {step}")
@@ -105,7 +432,7 @@ class Trajectory:
             for field, field_value in _flatten_value(domain, value).items():
                 if field in record:
                     raise ValueError(f"trajectory values produce duplicate column: {field}")
-                record[field] = deepcopy(field_value)
+                record[field] = _snapshot_value(field_value)
 
         fields = tuple(record)
         expected_fields = tuple(self._rows[0]) if self._rows else tuple(self._dataframe.columns)
@@ -126,6 +453,9 @@ class Trajectory:
             field for field in row.index if field == "step" or field.split(".", maxsplit=1)[0] not in self._core_domains
         )
         row_metadata = row[list(metadata_fields)] if len(metadata_fields) > 1 else None
+        snapshot = TrajectoryRecord(
+            step, self.output_path, {"action": action, "reward": reward, "observation": observation}
+        )
 
         if row_metadata is not None:
             _validate_csv_header(self.metadata_path, tuple(row_metadata.index))
@@ -134,6 +464,7 @@ class Trajectory:
             _append_csv_row(row_metadata, self.metadata_path)
 
         self._rows.append(record)
+        self._records.append(snapshot)
         position = len(self._rows) - 1
         for fields, index in self._find_index.items():
             index.setdefault(tuple(_hashable_key(record[field]) for field in fields), []).append(position)
@@ -152,8 +483,6 @@ class Trajectory:
 
         if not self._rows:
             return None
-        if any(field not in self._rows[0] for field in criteria):
-            return None
 
         # One index per distinct criteria field-set, built on first use. Callers query with a
         # stable set of domains, so this is built once and maintained by ``append``.
@@ -162,7 +491,11 @@ class Trajectory:
         if index is None:
             index = {}
             for position, record in enumerate(self._rows):
+                if any(field not in record for field in fields):
+                    continue
                 index.setdefault(tuple(_hashable_key(record[field]) for field in fields), []).append(position)
+            if not index:
+                return None
             self._find_index[fields] = index
 
         # A bucket narrows the scan; it does not prove equality. Distinct values can share a
@@ -269,6 +602,19 @@ def _copy_series(series: pd.Series) -> pd.Series:
     return copied
 
 
+def _snapshot_value(value: Any) -> Any:
+    try:
+        return deepcopy(value)
+    except TypeError:
+        if isinstance(value, Mapping):
+            return {deepcopy(name): _snapshot_value(child) for name, child in value.items()}
+        if isinstance(value, list):
+            return [_snapshot_value(child) for child in value]
+        if isinstance(value, tuple):
+            return tuple(_snapshot_value(child) for child in value)
+        raise
+
+
 def _hashable_key(value: Any) -> Any:
     """
     Return a hashable proxy that groups values :func:`_values_match_exact` would accept.
@@ -310,3 +656,118 @@ def _values_match_exact(left: Any, right: Any) -> bool:
             _values_match_exact(left_item, right_item) for left_item, right_item in zip(left, right, strict=True)
         )
     return bool(left == right)
+
+
+def _decode_numbers(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {name: _decode_numbers(child) for name, child in value.items()}
+    if isinstance(value, list):
+        return [_decode_numbers(child) for child in value]
+    if isinstance(value, str):
+        for converter in (int, float):
+            try:
+                return converter(value)
+            except ValueError:
+                continue
+
+    return value
+
+
+def _read_csv(path: Path, *, required: Sequence[str]) -> tuple[list[str], list[tuple[int, dict[str, str]]], str]:
+    try:
+        with path.open(encoding="utf-8-sig", newline="") as handle:
+            text = handle.read()
+    except (OSError, UnicodeError) as error:
+        raise TrajectoryLoadError(path, f"cannot read artifact: {error}") from error
+
+    if "\x00" in text:
+        raise TrajectoryLoadError(path, "artifact contains a NUL character")
+
+    with Trajectory._csv_read_lock:
+        previous_limit = csv.field_size_limit()
+        csv.field_size_limit(max(previous_limit, len(text)))
+        reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+        try:
+            header = next(reader, None)
+            if not header:
+                raise TrajectoryLoadError(path, "missing CSV header", row=1)
+            if any(not name for name in header) or len(header) != len(set(header)):
+                raise TrajectoryLoadError(path, "CSV header must contain unique nonempty names", row=1)
+            missing = set(required) - set(header)
+            if missing:
+                raise TrajectoryLoadError(path, f"missing required columns: {sorted(missing)}", row=1)
+
+            rows = []
+            for row_number, values in enumerate(reader, start=2):
+                if len(values) != len(header):
+                    raise TrajectoryLoadError(
+                        path,
+                        f"expected {len(header)} fields, got {len(values)}",
+                        row=row_number,
+                    )
+                rows.append((row_number, dict(zip(header, values, strict=True))))
+        except csv.Error as error:
+            raise TrajectoryLoadError(path, f"malformed CSV: {error}", row=reader.line_num) from error
+        finally:
+            csv.field_size_limit(previous_limit)
+
+    return header, rows, text
+
+
+def _read_step(value: str, path: Path, row: int) -> int:
+    try:
+        step = int(value)
+    except ValueError as error:
+        raise TrajectoryLoadError(path, f"step must be a nonnegative integer, got {value!r}", row=row) from error
+    if step < 0:
+        raise TrajectoryLoadError(
+            path,
+            f"step must be a nonnegative integer, got {value!r}",
+            row=row,
+            step=step,
+        )
+    return step
+
+
+def _decode_core_value(
+    value: str,
+    path: Path,
+    row: int,
+    name: str,
+) -> Any:
+    if name == "observation" and value.startswith("[truncated"):
+        return value
+
+    literal = value.lstrip(" 	")
+    try:
+        expression = _NonfiniteLiteralNames().visit(ast.parse(literal, mode="eval"))
+        return ast.literal_eval(expression)
+    except (ValueError, SyntaxError, TypeError, RecursionError) as error:
+        if not literal or literal[0] not in "[({\"'":
+            return value
+        raise TrajectoryLoadError(path, f"invalid {name} literal: {error}", row=row) from error
+
+
+def _set_domain(domains: dict[str, Any], name: str, value: Any, path: Path, step: int) -> None:
+    parts = name.split(".")
+    if any(not part for part in parts):
+        raise TrajectoryLoadError(path, f"empty metadata path component: {name}", step=step)
+    current = domains
+    for part in parts[:-1]:
+        if part not in current:
+            current[part] = {}
+        child = current[part]
+        if not isinstance(child, dict):
+            raise TrajectoryLoadError(path, f"conflicting domain path: {name}", step=step)
+        current = child
+
+    if parts[-1] in current:
+        raise TrajectoryLoadError(path, f"duplicate domain path: {name}", step=step)
+    current[parts[-1]] = deepcopy(value)
+
+
+def _flatten_record(record: TrajectoryRecord) -> dict[str, Any]:
+    flattened: dict[str, Any] = {"step": record.step}
+    for name, value in record._domains.items():
+        flattened.update(_flatten_value(name, value))
+    return flattened
