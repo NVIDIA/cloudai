@@ -69,7 +69,7 @@ class JsonGenStrategy(ABC):
         test_cmd, srun_cmd = ("", "n/a")
         with (self.test_run.output_path / self.TEST_RUN_DUMP_FILE_NAME).open("w") as f:
             trd = TestRunDetails.from_test_run(self.test_run, test_cmd=test_cmd, full_cmd=srun_cmd)
-            toml.dump(trd.model_dump(), f)
+            toml.dump(trd.model_dump(), f, encoder=toml.TomlPathlibEncoder())
 
     @abstractmethod
     def gen_json(self) -> Dict[Any, Any]:

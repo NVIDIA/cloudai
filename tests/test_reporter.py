@@ -16,7 +16,9 @@
 
 import copy
 import csv
+import html
 import os
+import re
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -28,7 +30,7 @@ import toml
 
 import cloudai.configurator.trajectory as trajectory_module
 from cloudai import TestRun, TestScenario
-from cloudai.core import CommandGenStrategy, Registry, Reporter, System
+from cloudai.core import CommandGenStrategy, GitRepo, Registry, Reporter, System
 from cloudai.handlers import generate_reports
 from cloudai.models.scenario import ReportConfig, TestRunDetails
 from cloudai.report_generator.dse_report import build_dse_summaries
@@ -689,6 +691,11 @@ def test_dse_reporter(
             cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl", ngpus=[1, 2]),
             extra_env_vars={"VAR1": ["value1", "value2"]},
             agent_steps=3,
+            git_repos=[
+                GitRepo(
+                    url="https://github.com/NVIDIA/CloudAI.git", commit="main", installed_path=Path("/repo with spaces")
+                )
+            ],
         ),
         num_nodes=1,
         nodes=["node1"],
@@ -726,6 +733,15 @@ def test_dse_reporter(
         steps=steps,
     )
 
+    # Exercise the production save -> reload -> report/export lifecycle.
+    for step in steps:
+        step_tr = dse_case.apply_params_set(step["action"])
+        step_tr.current_iteration = 0
+        step_tr.step = step["step"]
+        step_tr.output_path = slurm_system.output_path / dse_case.name / "0" / str(step["step"])
+        strategy = Registry().get_command_gen_strategy(type(slurm_system), type(step_tr.test))
+        strategy(slurm_system, step_tr).store_test_run()
+
     scenario = TestScenario(
         name="single-dse-scenario",
         test_runs=[dse_case],
@@ -753,7 +769,9 @@ def test_dse_reporter(
         "observed_runtime": "6m",
         "efficiency_ratio": "~1.3x",
         "efficiency_steps": "3 / 4 steps",
-        "best_config_toml": toml.dumps(TestRunDetails.from_test_run(best_tr, "", "").test_definition.model_dump()),
+        "best_config_toml": toml.dumps(
+            TestRunDetails.from_test_run(best_tr, "", "").test_definition.model_dump(mode="json")
+        ),
         "parameter_rows": [
             {
                 "name": "ngpus",
@@ -784,6 +802,13 @@ def test_dse_reporter(
 
     assert (slurm_system.output_path / "single-dse-scenario-dse-report.html").exists()
     assert (slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml").exists()
+
+    exported = toml.load(slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml")
+    assert exported["git_repos"][0]["installed_path"] == "/repo with spaces"
+    report = (slurm_system.output_path / "single-dse-scenario-dse-report.html").read_text()
+    copied = re.search(r'<pre id="best-config-text-0">(.*?)</pre>', report, re.DOTALL)
+    assert copied is not None
+    assert toml.loads(html.unescape(copied.group(1)))["git_repos"][0]["installed_path"] == "/repo with spaces"
 
 
 @pytest.mark.parametrize(
