@@ -264,17 +264,25 @@ class TrainingParser(ABC):
                 return value
         return None
 
-    def _compute_data_parallel_size(self, config: TrainingConfig, world_size: int) -> int:
-        """world_size / (tensor*pipeline*context parallel). EP is carved out of DP, not world_size."""
+    def _compute_data_parallel_size(self, config: TrainingConfig, world_size: int) -> Optional[int]:
+        """world_size / (tensor*pipeline*context parallel), or None when it can't be derived. EP is carved out of DP."""
         cls = type(self).__name__
         tp = config.tensor_parallel_size
         pp = config.pipeline_parallel_size or 1
         cp = config.context_parallel_size or 1
         if not tp:
-            raise ValueError(f"{cls}: tensor_parallel_size missing/invalid in parsed config (got {tp!r})")
+            logging.warning(
+                f"{cls}: tensor_parallel_size missing/invalid in parsed config (got {tp!r}); "
+                "data_parallel_size left unset"
+            )
+            return None
         parallel = tp * pp * cp
         if world_size % parallel != 0:
-            raise ValueError(f"{cls}: world_size {world_size} not a multiple of tp*pp*cp={parallel}; check topology")
+            logging.warning(
+                f"{cls}: world_size {world_size} not a multiple of tp*pp*cp={parallel}; "
+                "data_parallel_size left unset, check topology"
+            )
+            return None
         return world_size // parallel
 
     def _resolve_model_config(self, tr: TestRun) -> dict[str, Any]:

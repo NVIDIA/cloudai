@@ -352,15 +352,24 @@ def test_megatron_config_parses_string_literals(monkeypatch):
     assert config.data_parallel_size == 16  # 64 / (tp2 * pp2 * cp1)
 
 
-def test_compute_data_parallel_size_rejects_invalid_topology():
+def test_compute_data_parallel_size_invalid_topology_leaves_dp_unset(caplog):
+    # An underivable DP size must not drop the whole report: warn and keep data_parallel_size None.
     parser = NeMoRunParser()
     parallel = {"tensor_model_parallel_size": 4, "pipeline_model_parallel_size": 1, "context_parallel_size": 1}
     parser.get_model_config = lambda tr: {"parallelism": parallel}
-    with pytest.raises(ValueError, match="world_size"):  # world_size 34 is not a multiple of tp*pp*cp=4
-        parser._build_config(_tr(nnodes=17, recipe_name="x"), _system(gpus_per_node=2), _scenario())
+    with caplog.at_level(logging.WARNING):  # world_size 34 is not a multiple of tp*pp*cp=4
+        config = parser._build_config(_tr(nnodes=17, recipe_name="x"), _system(gpus_per_node=2), _scenario())
+    assert config.world_size == 34
+    assert config.data_parallel_size is None
+    assert "not a multiple of tp*pp*cp=4" in caplog.text
+
+    caplog.clear()
     parser.get_model_config = lambda tr: {"parallelism": {}}
-    with pytest.raises(ValueError, match="tensor_parallel_size"):  # tp missing from the parsed config
-        parser._build_config(_tr(recipe_name="x"), _system(), _scenario())
+    with caplog.at_level(logging.WARNING):  # tp missing from the parsed config
+        config = parser._build_config(_tr(recipe_name="x"), _system(), _scenario())
+    assert config.tensor_parallel_size is None
+    assert config.data_parallel_size is None
+    assert "tensor_parallel_size missing" in caplog.text
 
 
 # --- profiling -----------------------------------------------------------------------------------
