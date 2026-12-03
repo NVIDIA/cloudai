@@ -19,6 +19,8 @@ from typing import Literal, Optional, Union
 from cloudai.core import DockerImage, Installable, JobStatusResult, TestRun
 from cloudai.models.workload import CmdArgs, TestDefinition
 
+from .report_generation_strategy import parse_ucc_output
+
 
 class UCCCmdArgs(CmdArgs):
     """UCC test command arguments."""
@@ -89,8 +91,6 @@ class UCCTestDefinition(TestDefinition):
         return [self.docker_image]
 
     def was_run_successful(self, tr: TestRun) -> JobStatusResult:
-        from .report_generation_strategy import parse_ucc_output
-
         stdout_path = tr.output_path / "stdout.txt"
         if not stdout_path.is_file():
             return JobStatusResult(is_successful=False, error_message=f"UCC output file not found: {stdout_path}")
