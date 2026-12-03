@@ -149,3 +149,37 @@ metadata raise `TrajectoryLoadError` without returning a partial history.
 `trial.source` and `trial.row` identify CSV provenance. Loading never changes files. When all history artifacts are absent,
 `missing_ok=True` permits loading an empty history. A header-only history also
 loads as empty without that flag. Partial or corrupt histories still raise.
+
+## Writing DSE Trajectories
+
+`Trajectory(iteration_dir=path)` creates a history with one live writer.
+Read-only `Trajectory.load()` remains available while that writer exists.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from cloudai.configurator import Trajectory
+
+with TemporaryDirectory() as directory:
+    writer = Trajectory(iteration_dir=Path(directory))
+    writer.append(step=1, action={"size": 4}, reward=2, observation=[2])
+    print(Trajectory.load(writer.output_path).records()[0].step)
+```
+
+| Constructor mode | Behavior |
+| --- | --- |
+| `"create"` (default) | Refuses existing initialized history. |
+| `"resume"` | Validates and continues committed history after its previous writer releases ownership. |
+| `"adopt"` | Validates markerless legacy history and establishes its commit boundary. |
+
+Each append synchronizes both CSVs before publishing `.trajectory.commit.json`.
+`metadata.csv` is created even when it contains only steps. Readers expose the
+committed prefixes; explicit resume discards unpublished tails. Durability depends
+on the filesystem honoring file and directory synchronization.
+
+Retry identical values at the same step to acknowledge an interrupted append
+exactly once. A live writer refuses changed pending values, changed final values
+and older steps. A second live writer is refused. Serialized gym adapters resolve
+to their original live owner within the creating process; reconstruction in
+another process is refused.
