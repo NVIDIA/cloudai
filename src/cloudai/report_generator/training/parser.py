@@ -56,8 +56,8 @@ class TrainingParser(ABC):
 
     STEP_MAPPING: ClassVar[dict[str, str]]  # TrainingStep field -> TB scalar tag (read from the value column)
     SCALE: ClassVar[dict[str, float]] = {}  # TrainingStep field -> unit factor (e.g. m-bridge gigabytes -> bytes)
-    MODEL_CONFIG_MAPPING: ClassVar[dict[str, str]]  # TrainingConfig field -> path in the framework's resolved config
-    TEST_CONFIG_MAPPING: ClassVar[dict[str, str]] = {}  # TrainingConfig field -> dotted path in the TestDefinition
+    MODEL_CONFIG_MAPPING: ClassVar[dict[str, list[str]]]  # TrainingConfig field -> paths in the framework's config
+    TEST_CONFIG_MAPPING: ClassVar[dict[str, list[str]]] = {}  # TrainingConfig field -> paths in the TestDefinition
 
     @abstractmethod
     def get_tb_dir(self, tr: TestRun) -> Path:
@@ -255,6 +255,15 @@ class TrainingParser(ABC):
             value = value[matches[0]] if matches else None
         return value
 
+    @classmethod
+    def _get_first(cls, source: dict, paths: list[str]) -> Any:
+        """Read the first candidate path that yields a non-None value; None when none do."""
+        for path in paths:
+            value = cls._get_from_dict(source, path)
+            if value is not None:
+                return value
+        return None
+
     def _compute_data_parallel_size(self, config: TrainingConfig, world_size: int) -> int:
         """world_size / (tensor*pipeline*context parallel). EP is carved out of DP, not world_size."""
         cls = type(self).__name__
@@ -271,15 +280,15 @@ class TrainingParser(ABC):
     def _resolve_model_config(self, tr: TestRun) -> dict[str, Any]:
         """Resolve MODEL_CONFIG_MAPPING against the framework's resolved config (values already native)."""
         source = self.get_model_config(tr)
-        return {field: self._get_from_dict(source, path) for field, path in self.MODEL_CONFIG_MAPPING.items()}
+        return {field: self._get_first(source, paths) for field, paths in self.MODEL_CONFIG_MAPPING.items()}
 
     def _resolve_test_config(self, tr: TestRun) -> dict[str, Any]:
         """Resolve TEST_CONFIG_MAPPING against the run's TestDefinition; coerce values, drop misses (keep defaults)."""
         source = tr.test.model_dump()
         return {
             field: self._parse_literal(value)
-            for field, path in self.TEST_CONFIG_MAPPING.items()
-            if (value := self._get_from_dict(source, path)) is not None
+            for field, paths in self.TEST_CONFIG_MAPPING.items()
+            if (value := self._get_first(source, paths)) is not None
         }
 
     @staticmethod

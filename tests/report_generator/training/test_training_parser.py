@@ -608,6 +608,21 @@ def test_get_from_dict_single_glob_match_does_not_warn(caplog):
     assert "Multiple config values match" not in caplog.text
 
 
+@pytest.mark.parametrize("parser_cls", [NeMoRunParser, MegatronParser, MegatronBridgeParser])
+def test_config_mappings_are_nonempty_path_lists(parser_cls):
+    for mapping in (parser_cls.MODEL_CONFIG_MAPPING, parser_cls.TEST_CONFIG_MAPPING):
+        for field, paths in mapping.items():
+            assert isinstance(paths, list) and paths, f"{field}: expected a non-empty list of paths, got {paths!r}"
+            assert all(isinstance(p, str) for p in paths), f"{field}: every path must be a str, got {paths!r}"
+
+
+def test_get_first_returns_first_non_none_path():
+    source = {"a": {"x": None, "y": 2}, "b": {"y": 3}}
+    assert NeMoRunParser._get_first(source, ["a.x", "a.y", "b.y"]) == 2  # a.x is null -> falls through
+    assert NeMoRunParser._get_first(source, ["b.y", "a.y"]) == 3  # earlier path wins
+    assert NeMoRunParser._get_first(source, ["a.missing", "c.y"]) is None
+
+
 # --- can_parse -----------------------------------------------------------------------------------
 
 
