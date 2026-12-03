@@ -58,6 +58,10 @@ Read `tests[].dse` in `experiment.json` for search details and the selected step
 the successful step with the highest valid reward. Inspect the DSE report and selected test configuration alongside
 the workload logs. See [Read results and generate reports](/reporting) for a real two-candidate example and its measurement context.
 
+The DSE report’s **Copy TOML** action and exported best-configuration TOML preserve file paths as plain strings.
+Reports regenerated from older results may still contain paths corrupted in the saved `test-run.toml`;
+check those paths before reusing the configuration.
+
 <Anchor id="expand-the-search" />
 
 ## Expand the search

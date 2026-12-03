@@ -227,7 +227,7 @@ class MegatronBridgeSlurmCommandGenStrategy(SlurmCommandGenStrategy):
         details = trd.model_dump()
         details["test_definition"]["cmd_args"]["hf_token"] = HF_TOKEN_REDACTION
         token = cast(MegatronBridgeTestDefinition, self.test_run.test).cmd_args.hf_token
-        serialized = toml.dumps(details)
+        serialized = toml.dumps(details, encoder=toml.TomlPathlibEncoder())
         if token:
             serialized = serialized.replace(token, HF_TOKEN_REDACTION)
         (self.test_run.output_path / self.TEST_RUN_DUMP_FILE_NAME).write_text(serialized)
