@@ -122,6 +122,7 @@ class TestS3UploadReporter:
             S3UploadConfig(enable=True, **kwargs),
         )
 
+    # Only the report dispatcher gates on `enable`; generate() itself does not.
     @pytest.mark.parametrize("enabled", [True, False])
     def test_uploads_tree(self, slurm_system: SlurmSystem, results_dir: Path, enabled: bool) -> None:
         with (
@@ -144,7 +145,7 @@ class TestS3UploadReporter:
         "owner_state", ["missing-file", "invalid-json", "invalid-model", "missing-user", "empty-user"]
     )
     def test_missing_owner_falls_back_to_current_user(
-        self, slurm_system: SlurmSystem, results_dir: Path, owner_state: str
+        self, slurm_system: SlurmSystem, results_dir: Path, owner_state: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         experiment_path = results_dir / "experiment.json"
         if owner_state == "missing-file":
@@ -173,6 +174,22 @@ class TestS3UploadReporter:
             store.upload_directory.assert_called_once_with(
                 results_dir, f"test_system/current-user/{results_dir.name}", max_workers=8
             )
+        assert "Experiment owner unavailable; using 'current-user'" in caplog.text
+
+    def test_skipped_upload_does_not_warn_about_owner(
+        self, slurm_system: SlurmSystem, results_dir: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        (results_dir / "experiment.json").unlink()
+        with (
+            patch("cloudai.s3_reporter.S3ObjectStore") as mock_store_cls,
+            patch("getpass.getuser", return_value="current-user"),
+        ):
+            mock_store_cls.return_value.bucket_exists.return_value = False
+
+            self.reporter(slurm_system, results_dir, bucket="my-bucket").generate()
+
+        assert "does not exist, skipping results upload" in caplog.text
+        assert "Experiment owner unavailable" not in caplog.text
 
     @pytest.mark.parametrize("error", [OSError, KeyError, ImportError])
     def test_username_lookup_failure_uploads_under_unknown(
@@ -330,8 +347,9 @@ class TestS3UploadReporter:
     def test_preparation_approves_destination_before_s3_io(self, slurm_system: SlurmSystem, results_dir: Path) -> None:
         events = []
         approved_store = MagicMock()
-        approved_store.bucket_exists.side_effect = lambda: events.append("bucket-check") or True
-        approved_store.upload_directory.return_value = UploadStats()
+        approved_store.upload_directory.side_effect = lambda *args, **kwargs: (
+            events.append("tree-upload") or UploadStats()
+        )
 
         class CompanyReporter(S3UploadReporter):
             def prepare_upload(self, request: S3UploadRequest) -> PreparedS3Upload:
@@ -359,11 +377,11 @@ class TestS3UploadReporter:
                 key_prefix=f"requested/test_system/test-user/{results_dir.name}",
                 region="example-region",
                 endpoint_url="https://storage.example.org",
-                results_root=results_dir,
             ),
-            "bucket-check",
+            "tree-upload",
         ]
         default_store.assert_not_called()
+        approved_store.bucket_exists.assert_not_called()
         approved_store.upload_directory.assert_called_once_with(results_dir, "approved/run", max_workers=8)
         approved_store.upload_file.assert_called_once_with(
             Path(str(results_dir) + ".tgz"), f"approved/run/{results_dir.name}.tgz"

@@ -34,7 +34,7 @@ from .util.utils import get_current_username
 @dataclass(frozen=True)
 class S3UploadRequest:
     """
-    Resolved destination and local results for one S3 upload.
+    Resolved destination for one S3 upload.
 
     The prefix includes the system, experiment owner, and results directory.
     These labels do not establish caller identity.
@@ -44,7 +44,6 @@ class S3UploadRequest:
     key_prefix: str
     region: Optional[str]
     endpoint_url: Optional[str]
-    results_root: Path
 
 
 @dataclass(frozen=True)
@@ -90,7 +89,10 @@ class S3UploadReporter(Reporter):
         Override to authorize the destination or supply a preconfigured client.
         Return ``None`` to skip; exceptions reach the report error handler without
         falling back to default credentials. Extensions own credential renewal.
-        The default uses boto3's standard credential chain.
+        The returned store is used as is, with no further requests before the upload.
+
+        The default uses boto3's standard credential chain and skips an unset or
+        missing bucket.
         """
         if not request.bucket:
             logging.warning(
@@ -98,10 +100,11 @@ class S3UploadReporter(Reporter):
                 "Set 'bucket' in the report config or the CLOUDAI_S3_BUCKET environment variable."
             )
             return None
-        return PreparedS3Upload(
-            store=S3ObjectStore(bucket=request.bucket, endpoint_url=request.endpoint_url, region=request.region),
-            key_prefix=request.key_prefix,
-        )
+        store = S3ObjectStore(bucket=request.bucket, endpoint_url=request.endpoint_url, region=request.region)
+        if not store.bucket_exists():
+            logging.warning(f"Bucket '{store.bucket}' does not exist, skipping results upload.")
+            return None
+        return PreparedS3Upload(store=store, key_prefix=request.key_prefix)
 
     def generate(self) -> None:
         config = self.config
@@ -113,13 +116,22 @@ class S3UploadReporter(Reporter):
             logging.warning(f"Results directory {self.results_root} does not exist, skipping results upload.")
             return
 
-        prepared = self.prepare_upload(self._upload_request(config))
+        owner = self._experiment_owner()
+        user = owner or get_current_username() or "unknown"
+        prepared = self.prepare_upload(
+            S3UploadRequest(
+                bucket=config.bucket,
+                key_prefix=join_key(config.prefix, self.system.name, user, self.results_root.name),
+                region=config.region,
+                endpoint_url=config.endpoint_url,
+            )
+        )
         if prepared is None:
+            logging.debug("S3 upload skipped by prepare_upload.")
             return
+        if not owner:
+            logging.warning("Experiment owner unavailable; using '%s' in the S3 path.", user)
         store, key_prefix = prepared.store, prepared.key_prefix
-        if not store.bucket_exists():
-            logging.warning(f"Bucket '{store.bucket}' does not exist, skipping results upload.")
-            return
 
         if config.upload_tree:
             stats = store.upload_directory(self.results_root, key_prefix, max_workers=config.upload_concurrency)
@@ -136,24 +148,14 @@ class S3UploadReporter(Reporter):
         if config.upload_tarball:
             self.upload_tarball(store, key_prefix)
 
-    def _upload_request(self, config: S3UploadConfig) -> S3UploadRequest:
+    def _experiment_owner(self) -> str:
         # generate-report has no in-memory experiment; read its saved owner.
         try:
-            user = Experiment.model_validate_json(
+            return Experiment.model_validate_json(
                 (self.results_root / "experiment.json").read_text(encoding="utf-8")
             ).user
         except (OSError, ValueError):
-            user = ""
-        if not user:
-            user = get_current_username() or "unknown"
-            logging.warning("Experiment owner unavailable; using '%s' in the S3 path.", user)
-        return S3UploadRequest(
-            bucket=config.bucket,
-            key_prefix=join_key(config.prefix, self.system.name, user, self.results_root.name),
-            region=config.region,
-            endpoint_url=config.endpoint_url,
-            results_root=self.results_root,
-        )
+            return ""
 
     def upload_tarball(self, store: S3ObjectStore, key_prefix: str) -> bool:
         """
