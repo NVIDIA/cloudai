@@ -527,6 +527,9 @@ After job completion, CloudAI places output logs and result files in the designa
 - `genai_perf.sh` → `genai_perf_report.csv`
 - `cmd_args.aiperf_accuracy` → `accuracy_results.csv`
 
+`genai_perf_report.csv` retains both latency statistics and the two-column summary metrics from
+`profile_genai_perf.csv`, including output token throughput and request count.
+
 If AIPerf accuracy mode is enabled, CloudAI copies `aiperf_accuracy_artifacts/accuracy_results.csv` to
 `accuracy_results.csv` in the run output directory and marks the run failed if that file is not produced.
 
