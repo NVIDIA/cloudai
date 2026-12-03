@@ -120,6 +120,8 @@ MEGATRON_MODEL_CONFIG: dict[str, list[str]] = {
     "moe_grouped_gemm": ["moe_grouped_gemm"],
 }
 
+# Model families migrated to the builder-backed GPTModelConfig (M-Bridge >= 0.7.0, e.g. Llama) nest the shared
+# TransformerConfig fields under model.transformer; the rest keep them flat on model.
 MEGATRON_BRIDGE_MODEL_CONFIG: dict[str, list[str]] = {
     # Precision
     "fp8": ["mixed_precision.fp8"],
@@ -129,27 +131,36 @@ MEGATRON_BRIDGE_MODEL_CONFIG: dict[str, list[str]] = {
     "global_batch_size": ["train.global_batch_size"],
     "seq_length": ["model.seq_length"],
     # Parallelism
-    "tensor_parallel_size": ["model.tensor_model_parallel_size"],
-    "pipeline_parallel_size": ["model.pipeline_model_parallel_size"],
-    "context_parallel_size": ["model.context_parallel_size"],
-    "virtual_pipeline_parallel_size": ["model.virtual_pipeline_model_parallel_size"],
-    "sequence_parallel": ["model.sequence_parallel"],
-    "expert_parallel_size": ["model.expert_model_parallel_size"],
-    "expert_tensor_parallel_size": ["model.expert_tensor_parallel_size"],
+    "tensor_parallel_size": ["model.tensor_model_parallel_size", "model.transformer.tensor_model_parallel_size"],
+    "pipeline_parallel_size": [
+        "model.pipeline_model_parallel_size",
+        "model.transformer.pipeline_model_parallel_size",
+    ],
+    "context_parallel_size": ["model.context_parallel_size", "model.transformer.context_parallel_size"],
+    "virtual_pipeline_parallel_size": [
+        "model.virtual_pipeline_model_parallel_size",
+        "model.transformer.virtual_pipeline_model_parallel_size",
+    ],
+    "sequence_parallel": ["model.sequence_parallel", "model.transformer.sequence_parallel"],
+    "expert_parallel_size": ["model.expert_model_parallel_size", "model.transformer.expert_model_parallel_size"],
+    "expert_tensor_parallel_size": [
+        "model.expert_tensor_parallel_size",
+        "model.transformer.expert_tensor_parallel_size",
+    ],
     # Model architecture
-    "num_layers": ["model.num_layers"],
-    "hidden_size": ["model.hidden_size"],
-    "num_attention_heads": ["model.num_attention_heads"],
-    "num_query_groups": ["model.num_query_groups"],
-    "ffn_hidden_size": ["model.ffn_hidden_size"],
-    "kv_channels": ["model.kv_channels"],
-    "normalization": ["model.normalization"],
+    "num_layers": ["model.num_layers", "model.transformer.num_layers"],
+    "hidden_size": ["model.hidden_size", "model.transformer.hidden_size"],
+    "num_attention_heads": ["model.num_attention_heads", "model.transformer.num_attention_heads"],
+    "num_query_groups": ["model.num_query_groups", "model.transformer.num_query_groups"],
+    "ffn_hidden_size": ["model.ffn_hidden_size", "model.transformer.ffn_hidden_size"],
+    "kv_channels": ["model.kv_channels", "model.transformer.kv_channels"],
+    "normalization": ["model.normalization", "model.transformer.normalization"],
     "position_embedding_type": ["model.position_embedding_type"],
     # MoE
-    "num_experts": ["model.num_moe_experts"],
-    "moe_router_topk": ["model.moe_router_topk"],
-    "moe_ffn_hidden_size": ["model.moe_ffn_hidden_size"],
-    "moe_grouped_gemm": ["model.moe_grouped_gemm"],
+    "num_experts": ["model.num_moe_experts", "model.transformer.num_moe_experts"],
+    "moe_router_topk": ["model.moe_router_topk", "model.transformer.moe_router_topk"],
+    "moe_ffn_hidden_size": ["model.moe_ffn_hidden_size", "model.transformer.moe_ffn_hidden_size"],
+    "moe_grouped_gemm": ["model.moe_grouped_gemm", "model.transformer.moe_grouped_gemm"],
 }
 
 

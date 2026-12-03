@@ -437,6 +437,54 @@ def test_build_config_sets_profiling_fields():
     assert (config.fp8, config.fp8_recipe) == ("hybrid", "tensorwise")
 
 
+_MBRIDGE_TRANSFORMER = {
+    "tensor_model_parallel_size": 2,
+    "pipeline_model_parallel_size": 4,
+    "context_parallel_size": 1,
+    "virtual_pipeline_model_parallel_size": None,
+    "sequence_parallel": True,
+    "expert_model_parallel_size": 1,
+    "expert_tensor_parallel_size": 1,
+    "num_layers": 80,
+    "hidden_size": 8192,
+    "num_attention_heads": 64,
+    "num_query_groups": 8,
+    "ffn_hidden_size": 28672,
+    "kv_channels": 128,
+    "normalization": "RMSNorm",
+    "num_moe_experts": None,
+    "moe_router_topk": 2,
+    "moe_ffn_hidden_size": None,
+    "moe_grouped_gemm": False,
+}
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        pytest.param({"seq_length": 8192, "position_embedding_type": "rope", **_MBRIDGE_TRANSFORMER}, id="flat"),
+        pytest.param(
+            {"seq_length": 8192, "position_embedding_type": "rope", "transformer": _MBRIDGE_TRANSFORMER},
+            id="nested-transformer",  # M-Bridge >= 0.7.0 builder-backed GPTModelConfig (e.g. Llama)
+        ),
+    ],
+)
+def test_megatron_bridge_config_reads_flat_and_nested_transformer(model: dict[str, Any]):
+    raw = {"train": {"micro_batch_size": 1, "global_batch_size": 128}, "model": model}
+    parser = MegatronBridgeParser()
+    parser.get_model_config = lambda tr: raw
+    config = parser._build_config(_tr(nnodes=16, model_recipe_name="llama3_70b"), _system(), _scenario())
+
+    assert (config.tensor_parallel_size, config.pipeline_parallel_size, config.context_parallel_size) == (2, 4, 1)
+    assert config.sequence_parallel is True
+    assert (config.num_layers, config.hidden_size, config.ffn_hidden_size) == (80, 8192, 28672)
+    assert (config.num_attention_heads, config.num_query_groups, config.kv_channels) == (64, 8, 128)
+    assert config.normalization == "RMSNorm"
+    assert (config.moe_router_topk, config.moe_grouped_gemm, config.num_experts) == (2, False, None)
+    assert (config.seq_length, config.position_embedding_type) == (8192, "rope")
+    assert config.data_parallel_size == 8  # 64 / (tp2 * pp4 * cp1)
+
+
 def test_build_config_reads_aggregation_flags_from_toml():
     parser = NeMoRunParser()
     parser.get_model_config = lambda tr: {}
