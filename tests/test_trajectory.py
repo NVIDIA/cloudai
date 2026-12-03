@@ -16,9 +16,17 @@
 
 from __future__ import annotations
 
+import builtins
 import csv
+import errno
+import fcntl
+import gc
+import io
+import json
 import math
 import os
+import shutil
+import stat
 from ast import literal_eval
 from pathlib import Path
 from types import MappingProxyType
@@ -29,6 +37,7 @@ import pytest
 
 import cloudai.configurator.trajectory as trajectory_module
 from cloudai.configurator import Trajectory
+from cloudai.util import lazy_imports
 
 
 def test_append_flattens_domains_into_dataframe_columns(tmp_path: Path) -> None:
@@ -291,7 +300,9 @@ def test_csv_reuses_a_matching_header_without_duplication(tmp_path: Path) -> Non
     path = tmp_path / "trajectory.csv"
     path.write_text("step,action,reward,observation\n")
 
-    Trajectory(iteration_dir=tmp_path).append(step=1, action={"x": 1}, reward=1.0, observation={"metric": 2.0})
+    Trajectory(iteration_dir=tmp_path, mode="adopt").append(
+        step=1, action={"x": 1}, reward=1.0, observation={"metric": 2.0}
+    )
 
     assert path.read_text().splitlines() == [
         "step,action,reward,observation",
@@ -303,24 +314,26 @@ def test_csv_rejects_an_existing_mismatched_header(tmp_path: Path) -> None:
     path = tmp_path / "trajectory.csv"
     path.write_text("step,reward,action,observation\n")
 
-    with pytest.raises(ValueError, match="file fields do not match"):
+    with pytest.raises(ValueError, match="history already exists"):
         Trajectory(iteration_dir=tmp_path).append(step=1, action={"x": 1}, reward=1.0, observation={"metric": 2.0})
 
     assert path.read_text() == "step,reward,action,observation\n"
 
 
-def test_core_only_trajectory_does_not_create_metadata_file(tmp_path: Path) -> None:
+def test_core_only_trajectory_creates_step_only_metadata(tmp_path: Path) -> None:
     trajectory = Trajectory(iteration_dir=tmp_path)
 
     trajectory.append(step=1, action={"x": 1}, reward=1.0, observation={"metric": 2.0})
 
-    assert not trajectory.metadata_path.exists()
+    with trajectory.metadata_path.open(newline="") as stream:
+        assert list(csv.DictReader(stream)) == [{"step": "1"}]
 
 
 def test_metadata_reuses_matching_header_without_duplication(tmp_path: Path) -> None:
+    (tmp_path / "trajectory.csv").write_text("step,action,reward,observation\n")
     path = tmp_path / "metadata.csv"
     path.write_text("step,env_params.speed,logging.power\n")
-    trajectory = Trajectory(iteration_dir=tmp_path)
+    trajectory = Trajectory(iteration_dir=tmp_path, mode="adopt")
 
     trajectory.append(
         step=1,
@@ -355,30 +368,19 @@ def test_metadata_initializes_a_precreated_empty_file(tmp_path: Path) -> None:
 
 def test_metadata_rejects_an_existing_mismatched_header_before_core_write(tmp_path: Path) -> None:
     metadata_path = tmp_path / "metadata.csv"
-    metadata_path.write_text("step,logging.power,env_params.speed\n")
+    original = "step,logging.power,env_params.speed\n"
+    metadata_path.write_text(original)
+
+    with pytest.raises(ValueError, match="history already exists"):
+        Trajectory(iteration_dir=tmp_path)
+
+    assert not (tmp_path / "trajectory.csv").exists()
+    assert metadata_path.read_text() == original
+
+
+def test_persistence_failure_does_not_append_to_memory(tmp_path: Path, recording_faults) -> None:
     trajectory = Trajectory(iteration_dir=tmp_path)
-
-    with pytest.raises(ValueError, match="file fields do not match"):
-        trajectory.append(
-            step=1,
-            action={"x": 1},
-            reward=1.0,
-            observation={"metric": 2.0},
-            env_params={"speed": 100},
-            logging={"power": 600.0},
-        )
-
-    assert not trajectory.output_path.exists()
-    assert len(trajectory) == 0
-
-
-def test_persistence_failure_does_not_append_to_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    trajectory = Trajectory(iteration_dir=tmp_path)
-
-    def fail_write(*_args: object, **_kwargs: object) -> None:
-        raise OSError("write failed")
-
-    monkeypatch.setattr(pd.DataFrame, "to_csv", fail_write)
+    recording_faults("core-write", tmp_path, 1)
 
     with pytest.raises(OSError, match="write failed"):
         trajectory.append(step=1, action={"x": 1}, reward=1.0, observation={"metric": 2.0})
@@ -1284,7 +1286,8 @@ def test_review_mapping_observation_is_snapshotted_without_changing_csv(tmp_path
             {"step": "1", "action": "{'x': 1}", "reward": "1", "observation": "[10]"}
         ]
     assert Trajectory.load(tmp_path).records()[0]["observation"] == [10]
-    assert not trajectory.metadata_path.exists()
+    with trajectory.metadata_path.open(newline="") as stream:
+        assert list(csv.DictReader(stream)) == [{"step": "1"}]
     assert trajectory.find(action={"unknown": 1}) is None
     trajectory.append(step=2, action={"x": 2}, reward=2, observation={"rate": 20})
     assert len(trajectory) == 2
@@ -1374,3 +1377,556 @@ def test_review_indented_cells_share_literal_and_refusal_rules(tmp_path: Path, c
     else:
         assert Trajectory.load(source).records()[0]["observation"] == expected
     assert source.read_bytes() == before
+
+
+class InterruptedWrite:
+    def __init__(self, handle, state):
+        self.handle = handle
+        self.state = state
+
+    def __getattr__(self, name):
+        return getattr(self.handle, name)
+
+    def __enter__(self):
+        self.handle.__enter__()
+        return self
+
+    def __exit__(self, *args):
+        return self.handle.__exit__(*args)
+
+    def write(self, payload):
+        self.state["armed"] = False
+        self.handle.write(payload[: max(1, len(payload) // 2)])
+        self.handle.flush()
+        raise OSError("write failed")
+
+
+class RecordingFaults:
+    def __init__(self):
+        self.original_open = io.open
+        self.original_replace = os.replace
+        self.original_sync = os.fsync
+        self.state: dict[str, Any] = {"armed": False}
+        self.original_lock = fcntl.flock
+        self.original_lstat = Path.lstat
+        self.original_stat = Path.stat
+        self.original_fstat = os.fstat
+
+    def open_file(self, file, mode="r", *args, **kwargs):
+        condition = self.state.get("evidence_condition", "")
+        if file == self.state.get("evidence_core"):
+            if condition == "read-error":
+                raise PermissionError("read unavailable")
+            saved = self.state["evidence_saved_marker"]
+            if condition.startswith("publish-after-") and saved.exists():
+                saved.rename(self.state["evidence_marker"])
+                if condition == "publish-after-read-error":
+                    raise PermissionError("first read unavailable")
+        handle = self.original_open(file, mode, *args, **kwargs)
+        if self.state["armed"] and any(flag in mode for flag in "wa+"):
+            name = Path(os.fsdecode(file)).name if not isinstance(file, int) else None
+            if (
+                (self.state["fault"] == "core-write" and name == "trajectory.csv")
+                or (self.state["fault"] == "metadata-write" and name == "metadata.csv")
+                or (self.state["fault"] == "marker-write" and isinstance(file, int))
+            ):
+                return InterruptedWrite(handle, self.state)
+        return handle
+
+    def replace_file(self, source, destination, *args, **kwargs):
+        if (
+            self.state["armed"]
+            and self.state["fault"] == "marker-replace"
+            and Path(destination).name == ".trajectory.commit.json"
+        ):
+            self.state["armed"] = False
+            raise OSError("write failed")
+        return self.original_replace(source, destination, *args, **kwargs)
+
+    def sync_file(self, descriptor):
+        info = os.fstat(descriptor)
+        if stat.S_ISDIR(info.st_mode):
+            self.state.setdefault("directory_syncs", []).append(info.st_ino)
+        if self.state["armed"]:
+            data_inodes = {
+                path.stat().st_ino
+                for path in (self.state["directory"] / "trajectory.csv", self.state["directory"] / "metadata.csv")
+                if path.exists()
+            }
+            fail = (self.state["fault"] == "csv-sync" and info.st_ino in data_inodes) or (
+                self.state["fault"] == "marker-sync"
+                and stat.S_ISREG(info.st_mode)
+                and info.st_size > 0
+                and info.st_ino not in data_inodes
+            )
+            marker = self.state["directory"] / ".trajectory.commit.json"
+            if self.state["fault"] in ("data-directory-sync", "published-directory-sync") and stat.S_ISDIR(
+                info.st_mode
+            ):
+                last_step = json.loads(marker.read_text())["last_step"] if marker.exists() else None
+                expected = (
+                    self.state["step"] if self.state["fault"] == "published-directory-sync" else self.state["step"] - 1
+                )
+                fail = marker.exists() and last_step == (expected or None)
+            if self.state["fault"] == "initial-directory-sync" and stat.S_ISDIR(info.st_mode) and not marker.exists():
+                fail = True
+            if fail:
+                self.state["armed"] = False
+                raise OSError("write failed")
+        return self.original_sync(descriptor)
+
+    def lock_file(self, *args, **kwargs):
+        if self.state["armed"] and self.state["fault"] == "lock-io":
+            self.state["armed"] = False
+            raise OSError(errno.EIO, "write failed")
+        return self.original_lock(*args, **kwargs)
+
+    def arm(self, fault, directory, step):
+        self.state.update(armed=True, fault=fault, directory=directory, step=step, directory_syncs=[])
+        return self.state
+
+    def inspect_entry(self, path, *args, **kwargs):
+        condition = self.state.get("evidence_condition")
+        if (path == self.state.get("evidence_marker") and condition == "marker-error") or (
+            path == self.state.get("evidence_core")
+            and condition in {"independent-entry-error", "canonical-entry-error"}
+        ):
+            raise OSError(errno.EIO, "identity unavailable")
+        return self.original_lstat(path, *args, **kwargs)
+
+    def inspect_target(self, path, *args, **kwargs):
+        condition = self.state.get("evidence_condition")
+        if kwargs.get("follow_symlinks", True) and (
+            (path == self.state.get("evidence_core") and condition == "canonical-target-error")
+            or (path == self.state.get("evidence_selected") and condition == "selected-identity-error")
+        ):
+            raise OSError(errno.EIO, "identity unavailable")
+        return self.original_stat(path, *args, **kwargs)
+
+    def inspect_open_file(self, descriptor):
+        observed = self.original_fstat(descriptor)
+        if (
+            self.state.get("evidence_condition") == "short-read"
+            and not self.state.get("shortened")
+            and (os.path.samestat(observed, self.state["evidence_core"].stat()))
+        ):
+            self.state["shortened"] = True
+            self.state["evidence_core"].write_bytes(self.state["evidence_bytes"][:-1])
+        return observed
+
+
+@pytest.fixture
+def recording_faults(monkeypatch: pytest.MonkeyPatch):
+    faults = RecordingFaults()
+    monkeypatch.setattr(builtins, "open", faults.open_file)
+    monkeypatch.setattr(io, "open", faults.open_file)
+    monkeypatch.setattr(os, "replace", faults.replace_file)
+    monkeypatch.setattr(os, "fsync", faults.sync_file)
+    monkeypatch.setattr(fcntl, "flock", faults.lock_file)
+    monkeypatch.setattr(Path, "lstat", lambda path, *args, **kwargs: faults.inspect_entry(path, *args, **kwargs))
+    monkeypatch.setattr(Path, "stat", lambda path, *args, **kwargs: faults.inspect_target(path, *args, **kwargs))
+    monkeypatch.setattr(os, "fstat", faults.inspect_open_file)
+    return faults.arm
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "core-write",
+        "metadata-write",
+        "csv-sync",
+        "marker-write",
+        "marker-sync",
+        "marker-replace",
+        "data-directory-sync",
+        "published-directory-sync",
+    ],
+)
+def test_durable_prefix_and_retry_keep_one_payload(
+    tmp_path: Path, recording_faults, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    writer = Trajectory(iteration_dir=tmp_path)
+    step = 1 if fault == "data-directory-sync" else 2
+    if step == 2:
+        writer.append(step=1, action={"x": 1}, reward=0.1, observation=[10.0], env_params={"context": "A"})
+    recording_faults(fault, tmp_path, step)
+
+    with pytest.raises(OSError, match="write failed"):
+        writer.append(step=step, action={"x": step}, reward=0.2, observation=[20.0], env_params={"context": "B"})
+
+    visible = [dict(record) for record in Trajectory.load(tmp_path).records()]
+    alias = tmp_path / "alias.csv"
+    alias.symlink_to(writer.output_path.name)
+    assert [dict(record) for record in Trajectory.load(alias).records()] == visible
+    if fault == "marker-replace":
+        hardlink = tmp_path / "hardlink.csv"
+        hardlink.hardlink_to(writer.output_path)
+        original_stat = Path.stat
+        original_lstat = Path.lstat
+
+        def fail_canonical_identity(path, *args, **kwargs):
+            if path == writer.output_path and kwargs.get("follow_symlinks", True):
+                raise OSError(errno.EIO, "identity unavailable")
+            return original_stat(path, *args, **kwargs)
+
+        def fail_canonical_entry(path, *args, **kwargs):
+            if path == writer.output_path:
+                raise OSError(errno.EIO, "identity unavailable")
+            return original_lstat(path, *args, **kwargs)
+
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(Path, "stat", fail_canonical_identity)
+                assert [dict(record) for record in Trajectory.load(alias).records()] == visible
+                patch.setattr(Path, "lstat", fail_canonical_entry)
+                with pytest.raises(trajectory_module.TrajectoryLoadError):
+                    Trajectory.load(hardlink)
+        finally:
+            hardlink.unlink()
+    expected_steps = list(range(1, step))
+    if fault == "published-directory-sync":
+        expected_steps.append(step)
+    assert [record["step"] for record in visible] == expected_steps
+    assert len(writer) == step - 1
+    with pytest.raises(ValueError, match="retry"):
+        writer.append(step=step, action={"x": 3}, reward=0.2, observation=[20.0], env_params={"context": "B"})
+    assert [dict(record) for record in Trajectory.load(tmp_path).records()] == visible
+
+    row = writer.append(step=step, action={"x": step}, reward=0.2, observation=[20.0], env_params={"context": "B"})
+    assert row["step"] == step
+    writer.append(step=step, action={"x": step}, reward=0.2, observation=[20.0], env_params={"context": "B"})
+    assert len(writer) == step
+    matched = writer.find(action={"x": step})
+    assert matched is not None and matched["step"] == step
+    assert [record["action"] for record in Trajectory.load(tmp_path).records()] == [
+        {"x": value} for value in range(1, step + 1)
+    ]
+    if step == 2:
+        artifacts = (writer.output_path, writer.metadata_path, tmp_path / ".trajectory.commit.json")
+        committed = [path.read_bytes() for path in artifacts]
+        with pytest.raises(ValueError, match="increase"):
+            writer.append(step=1, action={"x": 1}, reward=0.1, observation=[10.0], env_params={"context": "A"})
+        assert [path.read_bytes() for path in artifacts] == committed
+
+
+@pytest.mark.parametrize(
+    "fault",
+    ["lock-io", "initial-directory-sync", "marker-write", "marker-sync", "marker-replace", "published-directory-sync"],
+)
+def test_first_publication_failure_exposes_no_trial(tmp_path: Path, recording_faults, fault: str) -> None:
+    directory = tmp_path / "new" / "history"
+    state = recording_faults(fault, directory, 0)
+
+    with pytest.raises(OSError, match="write failed") as error:
+        Trajectory(iteration_dir=directory)
+
+    if fault == "lock-io":
+        assert error.value.errno == errno.EIO
+    failed_syncs = list(state["directory_syncs"])
+    if fault == "initial-directory-sync":
+        assert not directory.exists() and not directory.parent.exists()
+    assert not (directory / "trajectory.csv").exists()
+    assert not (directory / "metadata.csv").exists()
+    assert not Trajectory.load(directory, missing_ok=True).records()
+    mode = "resume" if (directory / ".trajectory.commit.json").exists() else "create"
+    writer = Trajectory(iteration_dir=directory, mode=mode)
+    if fault == "initial-directory-sync":
+        retry_syncs = state["directory_syncs"][len(failed_syncs) :]
+        assert directory.stat().st_ino in retry_syncs
+        assert directory.parent.stat().st_ino in retry_syncs
+    writer.append(step=1, action={}, reward=1.0, observation=[1.0])
+    assert [record.step for record in Trajectory.load(directory).records()] == [1]
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["adopt-legacy", "resume-old310"])
+def test_explicit_history_modes_preserve_bytes_and_single_owner(tmp_path: Path, managed: bool) -> None:
+    reference = Path(__file__).parent / "ref_data" / "trajectory" / "old310-adopt-quoted-cr"
+    reference_before = {path.name: path.read_bytes() for path in reference.iterdir()}
+    for path in reference.iterdir():
+        if managed or path.suffix == ".csv":
+            shutil.copy2(path, tmp_path / path.name)
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    with pytest.raises(ValueError, match="history already exists"):
+        Trajectory(iteration_dir=tmp_path)
+    writer = Trajectory(iteration_dir=tmp_path, mode="resume" if managed else "adopt")
+    for mode in ("create", "resume", "adopt"):
+        with pytest.raises(RuntimeError, match="writer"):
+            Trajectory(iteration_dir=tmp_path, mode=mode)
+    assert {name: (tmp_path / name).read_bytes() for name in before} == before
+    loaded = Trajectory.load(tmp_path)
+    assert len(loaded) == 1 and loaded.records()[0]["note"] == "left\rright"
+    writer.append(step=1, action={}, reward=1, observation=[1.0], note="left\rright")
+    assert {name: (tmp_path / name).read_bytes() for name in before} == before
+    writer.append(step=2, action={}, reward=2, observation=[2.0], note="after")
+    del writer
+    gc.collect()
+    resumed = Trajectory(iteration_dir=tmp_path, mode="resume")
+    assert len(resumed) == 2
+    resumed.append(step=3, action={}, reward=3, observation=[3.0], note="last")
+    assert [record.step for record in Trajectory.load(tmp_path).records()] == [1, 2, 3]
+    assert {path.name: path.read_bytes() for path in reference.iterdir()} == reference_before
+
+
+@pytest.mark.parametrize("corruption", ["marker-generation", "committed-bytes", "missing-committed-byte"])
+def test_managed_history_refuses_corrupt_committed_data(tmp_path: Path, corruption: str) -> None:
+    reference = Path(__file__).parent / "ref_data" / "trajectory" / "old310-adopt-quoted-cr"
+    shutil.copytree(reference, tmp_path, dirs_exist_ok=True)
+    if corruption == "marker-generation":
+        marker_path = tmp_path / ".trajectory.commit.json"
+        marker = json.loads(marker_path.read_text())
+        marker["generation"] = -1
+        marker_path.write_text(json.dumps(marker))
+    elif corruption == "committed-bytes":
+        metadata = tmp_path / "metadata.csv"
+        metadata.write_bytes(metadata.read_bytes().replace(b"left", b"LEFT", 1))
+    else:
+        core = tmp_path / "trajectory.csv"
+        core.write_bytes(core.read_bytes()[:-1])
+
+    with pytest.raises(trajectory_module.TrajectoryLoadError):
+        Trajectory.load(tmp_path)
+
+
+def test_existing_history_needs_no_read_access_to_its_ancestor(tmp_path: Path) -> None:
+    ancestor = tmp_path / "traversable"
+    directory = ancestor / "history"
+    directory.mkdir(parents=True)
+    original_mode = stat.S_IMODE(ancestor.stat().st_mode)
+    ancestor.chmod(0o311)
+    try:
+        writer = Trajectory(iteration_dir=directory)
+        writer.append(step=1, action={}, reward=1.0, observation=[1.0])
+        assert [record.step for record in Trajectory.load(directory).records()] == [1]
+    finally:
+        ancestor.chmod(original_mode)
+
+
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "schema",
+        "version",
+        "identity",
+        "prefix-schema",
+        "byte-bound",
+        "digest",
+        "duplicate-json",
+        "empty-final",
+        "empty-pair",
+        "nonempty-final",
+        "generation",
+        "final-step",
+        "final-record",
+    ],
+)
+def test_publication_metadata_refusals_preserve_the_pair(tmp_path: Path, corruption: str) -> None:
+    directory = tmp_path / "history"
+    directory.mkdir()
+    if corruption.startswith("empty-"):
+        (directory / "trajectory.csv").write_text("step,action,reward,observation\n")
+        (directory / "metadata.csv").write_text("step\n")
+        writer = Trajectory(iteration_dir=directory, mode="adopt")
+        assert not Trajectory.load(directory).records()
+    else:
+        writer = Trajectory(iteration_dir=directory)
+        writer.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
+        assert [record.step for record in Trajectory.load(directory).records()] == [1]
+    marker_path = directory / ".trajectory.commit.json"
+    marker = json.loads(marker_path.read_text())
+    changes = {
+        "version": (("format_version",), 2),
+        "identity": (("history_id",), False),
+        "prefix-schema": (("trajectory",), []),
+        "byte-bound": (("trajectory", "bytes"), -1),
+        "digest": (("metadata", "sha256"), "invalid"),
+        "empty-final": (("last_step",), 1),
+        "empty-pair": (("metadata", "bytes"), 0),
+        "nonempty-final": (("last_step",), None),
+        "generation": (("generation",), 2),
+        "final-step": (("last_step",), 2),
+        "final-record": (("last_record_sha256",), "0" * 64),
+    }
+    if corruption == "schema":
+        del marker["format_version"]
+    elif corruption != "duplicate-json":
+        keys, value = changes[corruption]
+        target = marker
+        for key in keys[:-1]:
+            target = target[key]
+        target[keys[-1]] = value
+    text = json.dumps(marker)
+    if corruption == "duplicate-json":
+        text = '{"format_version":1,' + text[1:]
+    marker_path.write_text(text)
+    artifacts = {path: path.read_bytes() for path in (writer.output_path, writer.metadata_path, marker_path)}
+    with pytest.raises(trajectory_module.TrajectoryLoadError):
+        Trajectory.load(directory)
+    assert {path: path.read_bytes() for path in artifacts} == artifacts
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "mode",
+        "warm-mode",
+        "resume",
+        "adopt",
+        "symlink",
+        "hardlink",
+        "nonregular",
+        "inline",
+        "metadata-domain",
+        "metadata-schema",
+        "nul",
+        "directory-file",
+    ],
+)
+def test_lifecycle_and_schema_refusals_preserve_history(tmp_path: Path, refusal: str) -> None:
+    directory = tmp_path / "history"
+    directory.mkdir()
+    if refusal == "directory-file":
+        destination = directory / "ordinary-file"
+        destination.write_text("preserve")
+        with pytest.raises(FileExistsError):
+            Trajectory(iteration_dir=destination)
+        assert destination.read_text() == "preserve"
+        return
+    if refusal in {"symlink", "hardlink", "nonregular"}:
+        destination = directory / "trajectory.csv"
+        target = tmp_path / "target.csv"
+        target.write_text("preserve")
+        if refusal == "nonregular":
+            destination.mkdir()
+        else:
+            operation = {"symlink": destination.symlink_to, "hardlink": destination.hardlink_to}[refusal]
+            operation(target)
+        with pytest.raises(trajectory_module.TrajectoryLoadError):
+            Trajectory(iteration_dir=directory)
+        assert target.read_text() == "preserve"
+        assert not (directory / ".trajectory.commit.json").exists()
+        return
+    if refusal == "inline":
+        core = directory / "trajectory.csv"
+        core.write_text("step,action,reward,observation,env_params.context\n1,{},1.0,[],A\n")
+        artifacts = {core: core.read_bytes()}
+        with pytest.raises(trajectory_module.TrajectoryLoadError):
+            Trajectory(iteration_dir=directory, mode="adopt")
+        assert {path: path.read_bytes() for path in artifacts} == artifacts
+        assert not (directory / ".trajectory.commit.json").exists()
+        return
+    if refusal == "resume":
+        with pytest.raises(ValueError):
+            Trajectory(iteration_dir=directory, mode="resume")
+        assert not (directory / ".trajectory.commit.json").exists()
+        return
+    if refusal in {"mode", "warm-mode"}:
+        options: dict[str, Any] = (
+            {"mode": "unknown"}
+            if refusal == "mode"
+            else {"mode": "resume", "dataframe": lazy_imports.lazy.pd.DataFrame()}
+        )
+        with pytest.raises(ValueError):
+            Trajectory(iteration_dir=directory, **options)
+        assert not (directory / ".trajectory.commit.json").exists()
+        return
+    writer = Trajectory(iteration_dir=directory)
+    writer.append(step=1, action={}, reward=1.0, observation=[], env_params={"context": "A"})
+    artifacts = {
+        path: path.read_bytes()
+        for path in (writer.output_path, writer.metadata_path, directory / ".trajectory.commit.json")
+    }
+    if refusal == "adopt":
+        del writer
+        gc.collect()
+        with pytest.raises(ValueError):
+            Trajectory(iteration_dir=directory, mode="adopt")
+    else:
+        values: dict[str, Any] = {"env_params": {"context": "A"}}
+        if refusal == "metadata-domain":
+            values["action.extra"] = 1
+        elif refusal == "metadata-schema":
+            values["extra"] = 1
+        else:
+            values["env_params"] = {"context": "A\x00B"}
+        with pytest.raises(ValueError):
+            writer.append(step=2, action={}, reward=1.0, observation=[], **values)
+    assert {path: path.read_bytes() for path in artifacts} == artifacts
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "missing-data",
+        "read-error",
+        "short-read",
+        "marker-error",
+        "canonical-link",
+        "canonical-target-missing",
+        "canonical-target-error",
+        "independent-entry-error",
+        "selected-identity-error",
+        "publish-after-read",
+        "publish-after-read-error",
+        "invalid-utf8",
+        "canonical-entry-error",
+    ],
+)
+def test_paired_evidence_and_alias_identity_remain_authoritative(
+    tmp_path: Path, recording_faults, condition: str
+) -> None:
+    if condition == "invalid-utf8":
+        reference = Path(__file__).parent / "ref_data" / "trajectory" / "invalid-utf8-committed"
+        shutil.copytree(reference, tmp_path, dirs_exist_ok=True)
+        artifacts = {path: path.read_bytes() for path in tmp_path.iterdir()}
+        with pytest.raises(trajectory_module.TrajectoryLoadError) as error:
+            Trajectory.load(tmp_path)
+        assert isinstance(error.value.__cause__, UnicodeDecodeError)
+        assert {path: path.read_bytes() for path in artifacts} == artifacts
+        return
+    writer = Trajectory(iteration_dir=tmp_path)
+    writer.append(step=1, action={}, reward=1.0, observation=[], env_params={"context": "A"})
+    core, metadata = writer.output_path, writer.metadata_path
+    marker = tmp_path / ".trajectory.commit.json"
+    if condition == "canonical-entry-error":
+        recording_faults("marker-replace", tmp_path, 2)
+        with pytest.raises(OSError):
+            writer.append(step=2, action={}, reward=2.0, observation=[], env_params={"context": "B"})
+        assert [record.step for record in Trajectory.load(tmp_path).records()] == [1]
+    core_bytes, metadata_bytes, marker_bytes = core.read_bytes(), metadata.read_bytes(), marker.read_bytes()
+    selected = core
+    if condition.startswith("canonical-"):
+        selected = tmp_path / "measurements.csv"
+        core.rename(selected)
+        core.symlink_to(selected.name if condition != "canonical-target-missing" else "missing.csv")
+    elif condition in {"independent-entry-error", "selected-identity-error"}:
+        selected = tmp_path / "measurements.csv"
+        shutil.copyfile(core, selected)
+    elif condition == "missing-data":
+        core.unlink()
+    saved_marker = tmp_path / "saved-marker.json"
+    if condition.startswith("publish-after-"):
+        marker.rename(saved_marker)
+    if condition == "canonical-entry-error":
+        assert [record.step for record in Trajectory.load(selected).records()] == [1]
+    state = recording_faults("evidence", tmp_path, 1)
+    state.update(
+        evidence_condition=condition,
+        evidence_core=core,
+        evidence_selected=selected,
+        evidence_marker=marker,
+        evidence_saved_marker=saved_marker,
+        evidence_bytes=core_bytes,
+    )
+    if condition in ["canonical-link", "canonical-target-missing", "publish-after-read", "publish-after-read-error"]:
+        assert [record.step for record in Trajectory.load(selected).records()] == [1]
+    else:
+        with pytest.raises(trajectory_module.TrajectoryLoadError):
+            Trajectory.load(selected)
+    state.pop("evidence_condition")
+    assert metadata.read_bytes() == metadata_bytes
+    assert marker.read_bytes() == marker_bytes
+    if condition == "missing-data":
+        assert not core.exists()
+    else:
+        assert selected.read_bytes() == (core_bytes[:-1] if condition == "short-read" else core_bytes)
