@@ -318,6 +318,15 @@ class TestS3UploadReporter:
         with pytest.raises(ValidationError):
             S3UploadConfig(enable=True, bucket="my-bucket", upload_concurrency=concurrency)
 
+    @pytest.mark.parametrize("fails", [False, True])
+    def test_upload_tarball_reports_outcome(self, slurm_system: SlurmSystem, results_dir: Path, fails: bool) -> None:
+        store = MagicMock()
+        if fails:
+            store.upload_file.side_effect = RuntimeError("denied")
+        reporter = self.reporter(slurm_system, results_dir, bucket="my-bucket", upload_tarball=True)
+
+        assert reporter.upload_tarball(store, "prefix") is not fails
+
     def test_preparation_approves_destination_before_s3_io(self, slurm_system: SlurmSystem, results_dir: Path) -> None:
         events = []
         approved_store = MagicMock()

@@ -155,13 +155,16 @@ class S3UploadReporter(Reporter):
             results_root=self.results_root,
         )
 
-    def upload_tarball(self, store: S3ObjectStore, key_prefix: str) -> None:
+    def upload_tarball(self, store: S3ObjectStore, key_prefix: str) -> bool:
         """
         Upload a tarball of the results directory, (re)creating it if it is missing or stale.
 
         TarballReporter only produces a tarball when a test run failed, so we cannot
         assume one is already present. A leftover tarball from an earlier run may predate
         regenerated reports, so it is reused only if nothing in the directory is newer.
+
+        Returns:
+            Whether the tarball was uploaded.
         """
         tarball_path = Path(str(self.results_root) + ".tgz")
         if not tarball_path.exists() or self._tarball_is_stale(tarball_path):
@@ -175,8 +178,9 @@ class S3UploadReporter(Reporter):
         except Exception as e:
             logging.warning(f"Failed to upload tarball to {store.uri(key)}, see debug log for details")
             logging.debug(e, exc_info=True)
-            return
+            return False
         logging.info(f"Uploaded tarball to {store.uri(key)}")
+        return True
 
     def _tarball_is_stale(self, tarball_path: Path) -> bool:
         """Whether anything in the results directory was modified after the tarball was written."""
