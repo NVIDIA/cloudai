@@ -21,6 +21,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+import toml
 
 from cloudai.core import GitRepo, TestRun, TestScenario
 from cloudai.systems.slurm import SlurmCommandGenStrategy, SlurmSystem
@@ -341,3 +342,14 @@ def test_artifact_cleanup(
     if evaluation_state == "error":
         assert (root / "cloudai_megatron_bridge_evaluation.exitcode").read_text() == "1\n"
         assert not strategy.test_run.test.was_run_successful(strategy.test_run).is_successful
+
+
+def test_saved_paths_and_token_redaction(strategy: MegatronBridgeSlurmCommandGenStrategy) -> None:
+    repo_path = strategy.test_run.output_path / "repo with spaces"
+    strategy.test_run.test.git_repos = [
+        GitRepo(url="https://github.com/NVIDIA-NeMo/Megatron-Bridge.git", commit="v0.4.0", installed_path=repo_path)
+    ]
+    strategy.store_test_run()
+    text = (strategy.test_run.output_path / strategy.TEST_RUN_DUMP_FILE_NAME).read_text()
+    assert "dummy_token" not in text
+    assert toml.loads(text)["test_definition"]["git_repos"][0]["installed_path"] == str(repo_path)
