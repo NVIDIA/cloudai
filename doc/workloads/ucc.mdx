@@ -2,6 +2,11 @@
 
 This workload (`test_template_name` is `UCCTest`) allows users to execute UCC benchmarks within the CloudAI framework.
 
+A run passes when `stdout.txt` contains UCC result rows with numeric average, minimum, and maximum timings.
+Missing, empty, or header-only output fails the success check, as does a `Benchmark failed with status` message
+in `stdout.txt` or `stderr.txt`. Bandwidth values may be `N/A` for collectives that do not report bandwidth.
+For failed runs, inspect both log files in the run's output directory.
+
 <Anchor id="usage-examples" />
 
 ## Usage Examples
