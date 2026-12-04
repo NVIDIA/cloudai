@@ -22,5 +22,5 @@ versions:
     availability: stable
   - display-name: dev
     slug: dev
-    ref: 63ed17989cf70826489d6f7dd886436655ca3d01
+    ref: 24d64432128ce64fddd3c6d524b3b12da9ee93e9
     availability: beta
