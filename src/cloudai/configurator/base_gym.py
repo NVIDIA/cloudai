@@ -14,8 +14,46 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
+import dataclasses
+import pathlib
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional, Tuple
+from collections.abc import Iterable
+from typing import Any, Dict, Literal, Optional, Tuple
+
+Proposal = tuple[int, dict[str, Any]]
+"""Agent proposal: the agent's own proposal identity and the action, as returned by ``select_action``."""
+
+
+@dataclasses.dataclass
+class Trial:  # noqa: D101
+    trial_index: int
+    action: dict[str, Any]
+    env_params: dict[str, Any] = dataclasses.field(default_factory=dict)
+    step: int | None = None
+    status: Literal["pending", "completed", "failed", "cached", "rejected"] = "pending"
+    observation: list = dataclasses.field(default_factory=list)
+    reward: float = 0.0
+    output_path: pathlib.Path | None = None
+
+    @property
+    def done(self) -> bool:
+        return self.status == "rejected"
+
+    def as_feedback(self) -> dict[str, Any]:
+        if self.status == "pending":
+            raise ValueError("Cannot provide feedback for a pending trial")
+        return {
+            "trial_index": self.trial_index,
+            "action": self.action,
+            "value": self.reward,
+            "observation": self.observation,
+            "done": self.done,
+            "status": self.status,
+            "step": self.step,
+            "output_path": self.output_path,
+            "env_params": self.env_params,
+        }
 
 
 class BaseGym(ABC):
@@ -23,6 +61,7 @@ class BaseGym(ABC):
 
     def __init__(self):
         """Initialize the CloudAIGym environment."""
+        self._consumed_steps = 0
         self.action_space = self.define_action_space()
         self.observation_space = self.define_observation_space()
 
@@ -83,11 +122,32 @@ class BaseGym(ABC):
         """
         pass
 
-    @property
-    @abstractmethod
-    def progress(self) -> int:
-        """Number of logical sweep steps consumed by this environment."""
-        pass
+    def evaluate_batch(self, proposals: Iterable[Proposal], max_steps: Optional[int] = None) -> list[Trial]:
+        """Support step-only environments with serial batch evaluation."""
+        results: list[Trial] = []
+        pending = iter(proposals)
+        while max_steps is None or self._consumed_steps < max_steps:
+            proposal = next(pending, None)
+            if proposal is None:
+                break
+            trial_index, action = proposal
+            action = copy.deepcopy(action)
+            observation, reward, done, info = self.step(action)
+            if not done:
+                self._consumed_steps += 1
+            results.append(
+                Trial(
+                    trial_index=trial_index,
+                    action=action,
+                    reward=reward,
+                    observation=copy.deepcopy(observation),
+                    status="rejected" if done else "completed",
+                    step=None if done else self._consumed_steps,
+                    output_path=None,
+                    env_params=copy.deepcopy(info.get("env_params", {})),
+                )
+            )
+        return results
 
     @abstractmethod
     def render(self, mode: str = "human"):

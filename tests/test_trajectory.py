@@ -178,12 +178,25 @@ def test_trajectory_rejects_invalid_steps(tmp_path: Path, step: Any) -> None:
         trajectory.append(step=step, action={"x": 1}, reward=1.0, observation={"metric": 1.0})
 
 
-def test_trajectory_rejects_non_increasing_steps(tmp_path: Path) -> None:
+def test_trajectory_rejects_repeated_steps(tmp_path: Path) -> None:
     trajectory = Trajectory(iteration_dir=tmp_path)
 
     trajectory.append(step=2, action={"x": 1}, reward=1.0, observation={"metric": 1.0})
-    with pytest.raises(ValueError, match="steps must increase"):
+    with pytest.raises(ValueError, match="steps must be unique"):
         trajectory.append(step=2, action={"x": 2}, reward=1.0, observation={"metric": 1.0})
+
+
+def test_trajectory_keeps_the_order_steps_were_recorded_in(tmp_path: Path) -> None:
+    trajectory = Trajectory(iteration_dir=tmp_path)
+
+    for step in (3, 1, 2):
+        trajectory.append(step=step, action={"x": step}, reward=float(step), observation={"metric": 1.0})
+
+    assert list(trajectory.dataframe["step"]) == [3, 1, 2]
+    assert list(pd.read_csv(trajectory.output_path)["step"]) == [3, 1, 2]
+    loaded = Trajectory.load(tmp_path)
+    assert [record.step for record in loaded.records()] == [3, 1, 2]
+    assert [record["action"]["x"] for record in loaded.records()] == [3, 1, 2]
 
 
 def test_first_row_establishes_fixed_schema(tmp_path: Path) -> None:
@@ -260,7 +273,7 @@ def test_warm_start_dataframe_is_copied_and_not_replayed(tmp_path: Path) -> None
     [
         ([{"action.x": 1}], "must contain a step column"),
         ([{"step": 0}], "positive integer"),
-        ([{"step": 2}, {"step": 1}], "steps must increase"),
+        ([{"step": 2}, {"step": 2}], "steps must be unique"),
     ],
 )
 def test_warm_start_dataframe_validation(tmp_path: Path, records: list[dict[str, object]], message: str) -> None:
@@ -689,7 +702,7 @@ def test_load_accepts_a_header_only_history(tmp_path: Path, with_metadata: bool)
             "trajectory.csv",
         ),
         (
-            "step,action,reward,observation\n2,{'ooo': 10},0.1,[10.0]\n1,{'ooo': 11},0.2,[20.0]\n",
+            "step,action,reward,observation\n2,{'ooo': 10},0.1,[10.0]\n1,{'ooo': 11},0.2,[20.0]\n2,{},0.3,[]\n",
             None,
             "trajectory.csv",
         ),
