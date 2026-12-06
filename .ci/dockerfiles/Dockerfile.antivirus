@@ -16,8 +16,8 @@
 # time, which replaces the runtime grep>>/etc/passwd shim the scan step
 # used to do.
 
-ARG HARBOR_URL=nbu-harbor.gtm.nvidia.com
-FROM ${HARBOR_URL}/hpcx/x86_64/rhel8.6/core:latest
+ARG REGISTRY=il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local
+FROM ${REGISTRY}/x86_64/rhel8.6/core:latest
 
 ARG _UID=6213
 ARG _GID=101

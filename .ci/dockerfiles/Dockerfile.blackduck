@@ -2,9 +2,9 @@
 #  1. clone git-nbu.nvidia.com/r/a/DevOps/Tools/blackduck repo before building the container
 #  2. clone git-nbu.nvidia.com/r/a/DevOps/Tools/blackduck_reports repo before building the container
 #  2.1 git checkout 0.0.39
-# Build: docker build --platform linux/amd64 -t harbor.mellanox.com/hpcx/blackduck:<TAG> -f .ci/dockerfiles/Dockerfile.blackduck .
-# Push: docker push harbor.mellanox.com/hpcx/blackduck:<TAG>
-# Usage: docker run --rm -it -v $PWD:/work --platform linux/amd64 harbor.mellanox.com/hpcx/regression-runner:<TAG>
+# Build: docker build --platform linux/amd64 -t il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/blackduck:<TAG> -f .ci/dockerfiles/Dockerfile.blackduck .
+# Push: docker push il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/blackduck:<TAG>
+# Usage: docker run --rm -it -v $PWD:/work --platform linux/amd64 il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/blackduck:<TAG>
 
 FROM harbor.mellanox.com/swx-storage/rdmz-phaeton/k8slib_ga/github-action-runner-poetry:latest
 

@@ -24,11 +24,11 @@ kubernetes:
   # runs_on_dockers entry below) - HPCINFRA-4329.
 
 # Registry coords for the locally-built antivirus container (see
-# runs_on_dockers below). Same harbor namespace HPCX_PLUS_BUILD pushes to
-# on the hpcx-01 Jenkins instance.
-registry_host: nbu-harbor.gtm.nvidia.com
-registry_path: /hpcx/cloudai
-registry_auth: hpcx_harbor_credentials
+# runs_on_dockers below): the IL Artifactory repository that holds the
+# other CI tool images used here.
+registry_host: il.artifactory.nvidia.com
+registry_path: /sw-nbu-swx-hpcx-docker-local
+registry_auth: svcnbu-swx-hpcx-il-artifactory-token
 
 volumes:
   # /hpc/noarch/CI is world-writable scratch on the same NFS export as
@@ -66,13 +66,13 @@ runs_on_dockers:
     # of trufflehog, whose worker pool grows with the node's CPU count.
     # 512Mi got trufflehog OOM-killed. HPCINFRA-5232.
     limits: '{memory: 1Gi, cpu: 3000m}'
-  - url: 'harbor.mellanox.com/hpcx/blackduck:0.3'
+  - url: 'il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/blackduck:0.3'
     name: 'blackduck_scan'
     tag: '0.3'
     arch: 'x86_64'
     requests: '{memory: 1Gi, cpu: 250m}'
     limits: '{memory: 4Gi, cpu: 2000m}'
-  - url: 'harbor.mellanox.com/hpcx/x86_64/coverity_2023:until_2028'
+  - url: 'il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/coverity_2023:until_2028'
     name: 'coverity_scan'
     tag: 'base'
     arch: 'x86_64'
@@ -92,7 +92,7 @@ runs_on_dockers:
   # it invokes the scanner.
   - file: '.ci/dockerfiles/Dockerfile.antivirus'
     name: 'antivirus'
-    uri: 'x86_64/antivirus'
+    uri: 'tools/x86_64/cloudai-antivirus'
     tag: 'base'
     arch: 'x86_64'
     requests: '{memory: 128Mi, cpu: 100m}'
