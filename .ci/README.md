@@ -6,6 +6,7 @@ the `CloudAI` Jenkins folder and its own job prefix:
 | Pipeline | Jenkins jobs | Trigger |
 | --- | --- | --- |
 | CI | `CloudAI/CI/cloudai-ci*` | `/build` comment on a pull request |
+| Release | `CloudAI/cloudai-release` | Started by hand for a release ref |
 
 A new pipeline `<name>` follows the same scheme: `CloudAI/<Name>/` and the
 `cloudai-<name>` prefix.
@@ -16,6 +17,8 @@ A new pipeline `<name>` follows the same scheme: `CloudAI/<Name>/` and the
 | `Jenkinsfile` | Runs one ci-demo matrix; reports commit status when started for a PR |
 | `Jenkinsfile.launcher` | CI pipeline launcher; runs the leaf jobs in parallel |
 | `pipeline/<leaf>_matrix.yaml` | The stage one leaf job runs |
+| `pipeline/release_matrix.yaml` | Every stage of the release job |
+| `dockerfiles/` | Images the release job uses: built by the job (antivirus) or by hand (Black Duck) |
 | `header-check.yml` | Copyright-header policy for `header_check.py` |
 
 ## CI pipeline
@@ -51,6 +54,31 @@ acts on published release tarballs.
 
 GitHub Actions (`.github/workflows/ci.yml`) still owns linting, type checking,
 the docs build and the install smoke test.
+
+## Release pipeline
+
+`CloudAI/cloudai-release` scans a CloudAI ref before it ships. Start it
+by hand with:
+
+| Parameter | Meaning |
+| --- | --- |
+| `CLOUDAI_VERSION` | Black Duck version. `vX.Y.Z` (with or without the `v`, any suffix) is filed under `vX.Y.beta`; other values are used as given; empty falls back to `sha1`. |
+| `sha1` | Ref to scan, usually the release tag. The job runs the pipeline that ref carries, so the ref must include it: any tag cut after the pipeline moved here. |
+
+The job keeps the path it had while its definition lived in Mellanox/cloudaix,
+outside the `CloudAI/<Name>/` scheme.
+
+The one job runs every stage from `pipeline/release_matrix.yaml`: copyright
+check, Black Duck scan and reports, secret scan, Coverity scan, coverage, and,
+for release tags only, an antivirus scan of the GitHub release tarball. The
+result is mailed to whoever started the run.
+
+The Black Duck and Coverity images come from IL Artifactory
+(`sw-nbu-swx-hpcx-docker-local/tools/x86_64/`). The job builds the antivirus
+image from `dockerfiles/Dockerfile.antivirus` and pushes it there as
+`tools/x86_64/cloudai-antivirus` when its tag is missing.
+`dockerfiles/Dockerfile.blackduck` is the recipe of the Black Duck image, which
+is built and pushed by hand.
 
 ## Changing CI
 
