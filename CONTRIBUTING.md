@@ -15,12 +15,23 @@ Adhering to coding standards is crucial for maintaining the quality of the Cloud
 - **Code Formatting and Style:**
   - Follow PEP 8 and prefer the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) where the repository leaves a choice. Match the surrounding code.
   - Use four spaces and the line length configured by Ruff in `pyproject.toml` (120 characters).
-  - Prefer absolute imports. Use `from x import y` for unwieldy qualified names and follow established relative imports. Avoid `assert` in production code.
+  - Avoid `assert` in production code.
   - All Python codes should have the license header. There should be a single blank line after the header if it is an import line. If there are no import statements and a class definition appears directly, there should be two blank lines.
   - There should be two blank lines between class definitions.
   - Use Google style for docstrings to ensure consistency and readability.
   - Use isort to automatically sort the packages, ensuring consistency.
   - There should be no trailing spaces or blank lines at the end of files.
+
+- **Python imports**
+  - Use full package paths and import modules or packages, as in `import pathlib` followed by `pathlib.Path`.
+    Use `from package import module` when the qualified module name is unwieldy. Direct symbol imports from
+    `typing`, `collections.abc`, and `typing_extensions` follow the Google style exceptions.
+  - Direct symbol imports from CloudAI modules are allowed. Import public core APIs through `cloudai.core`,
+    as in `from cloudai.core import TestScenario`, and respect import-linter boundaries. Relative imports are
+    allowed within CloudAI packages that already use them.
+  - Put imports at the top of the module. Keep type-only imports in a module-level `if TYPE_CHECKING:` block.
+    Use `cloudai.util.lazy_imports` where heavy or optional dependencies need deferred loading. Reserve
+    function- and method-level imports for the implementation of CloudAI's existing lazy-loading mechanisms.
 
 - **Branch and Commit Guidelines:**
   - Create a branch in the main repository for your work. The branch should be deleted once it is merged.
