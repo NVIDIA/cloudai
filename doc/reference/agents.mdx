@@ -152,7 +152,9 @@ loads as empty without that flag. Partial or corrupt histories still raise.
 
 ## Writing DSE Trajectories
 
-`Trajectory(iteration_dir=path)` creates a history with one live writer.
+`Trajectory(iteration_dir=path)` starts with an in-memory history. Construction
+and queries do not create files or acquire writer ownership. The first
+`append()` creates the durable history and acquires its exclusive writer.
 Read-only `Trajectory.load()` remains available while that writer exists.
 
 ```python
@@ -169,7 +171,7 @@ with TemporaryDirectory() as directory:
 
 | Constructor mode | Behavior |
 | --- | --- |
-| `"create"` (default) | Refuses existing initialized history. |
+| `"create"` (default) | First append creates a history; refuses existing initialized history. |
 | `"resume"` | Validates and continues committed history after its previous writer releases ownership. |
 | `"adopt"` | Validates markerless legacy history and establishes its commit boundary. |
 

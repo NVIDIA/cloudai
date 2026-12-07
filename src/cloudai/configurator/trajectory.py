@@ -161,6 +161,11 @@ class Trajectory:
         if dataframe is not None and mode != "create":
             raise ValueError("a warm-start dataframe is supported only when creating a history")
         self._initialize_state(iteration_dir, dataframe)
+        self._writer_mode = mode
+        if mode != "create":
+            self._activate_writer(mode)
+
+    def _activate_writer(self, mode: Literal["create", "resume", "adopt"]) -> None:
         _ensure_durable_directory(self._iteration_dir)
         descriptor = os.open(self._iteration_dir / ".trajectory.lock", os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -177,6 +182,7 @@ class Trajectory:
             self._writer_finalizer()
             self._writer_finalizer = None
             raise
+        self._create_boundary = None
 
     @classmethod
     def load(
@@ -399,6 +405,8 @@ class Trajectory:
         observation: object,
         **values: object,
     ) -> pd.Series:
+        if self._writer_mode is not None and self._writer_finalizer is None:
+            self._activate_writer(self._writer_mode)
         if self._writer_finalizer is None or not self._writer_finalizer.alive:
             raise RuntimeError("loaded trajectories are read-only; open an explicit resume or adopt writer")
         self._validate_writer_paths()
@@ -536,6 +544,9 @@ class Trajectory:
         self._headers: dict[str, tuple[str, ...]] = {}
         self._hashes: dict[str, Any] = {}
 
+        self._writer_mode: Literal["create", "resume", "adopt"] | None = None
+        self._create_boundary: dict[str, Any] | None = None
+
     @classmethod
     def _load_snapshot(
         cls,
@@ -650,12 +661,14 @@ class Trajectory:
         self._validate_writer_paths()
         marker = _read_commit(self._iteration_dir)
         if mode == "create":
-            if marker is not None or any(
+            if (marker is not None and marker != self._create_boundary) or any(
                 path.is_symlink() or (path.exists() and path.stat().st_size)
                 for path in (self.output_path, self.metadata_path)
             ):
                 raise ValueError("history already exists; choose explicit resume or legacy adopt mode")
-            marker = _empty_commit()
+            if self._create_boundary is None:
+                self._create_boundary = _empty_commit()
+            marker = self._create_boundary
             _publish_commit(self._iteration_dir, marker)
         else:
             if (mode == "resume") != (marker is not None):

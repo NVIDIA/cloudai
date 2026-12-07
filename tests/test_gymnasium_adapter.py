@@ -53,7 +53,7 @@ def test_serial_copies_keep_the_live_adapter_and_writer(serial_adapter) -> None:
     assert all(value is adapter for value in copied)
     env.trajectory.append(step=1, action={}, reward=1.0, observation=[1.0])
     with pytest.raises(RuntimeError):
-        Trajectory(iteration_dir=env.iteration_dir)
+        Trajectory(iteration_dir=env.iteration_dir).append(step=2, action={}, reward=2.0, observation=[2.0])
     assert [record.step for record in Trajectory.load(env.iteration_dir).records()] == [1]
 
 

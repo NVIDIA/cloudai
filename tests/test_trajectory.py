@@ -372,7 +372,7 @@ def test_metadata_rejects_an_existing_mismatched_header_before_core_write(tmp_pa
     metadata_path.write_text(original)
 
     with pytest.raises(ValueError, match="history already exists"):
-        Trajectory(iteration_dir=tmp_path)
+        Trajectory(iteration_dir=tmp_path).append(step=1, action={}, reward=1.0, observation=[])
 
     assert not (tmp_path / "trajectory.csv").exists()
     assert metadata_path.read_text() == original
@@ -1322,6 +1322,8 @@ def test_review_snapshot_refusal_precedes_publication_and_allows_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trajectory = Trajectory(iteration_dir=tmp_path)
+    with pytest.raises(ValueError):
+        trajectory.append(step=0, action={}, reward=1.0, observation=[])
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
 
     def refuse_snapshot(*args, **kwargs):
@@ -1411,8 +1413,22 @@ class RecordingFaults:
         self.original_lstat = Path.lstat
         self.original_stat = Path.stat
         self.original_fstat = os.fstat
+        self.original_descriptor_open = os.open
+        self.original_mkdir = os.mkdir
+
+    def open_descriptor(self, *args, **kwargs):
+        if self.state["armed"] and self.state["fault"] == "memory-query":
+            raise AssertionError("memory query accessed filesystem")
+        return self.original_descriptor_open(*args, **kwargs)
+
+    def make_directory(self, *args, **kwargs):
+        if self.state["armed"] and self.state["fault"] == "memory-query":
+            raise AssertionError("memory query accessed filesystem")
+        return self.original_mkdir(*args, **kwargs)
 
     def open_file(self, file, mode="r", *args, **kwargs):
+        if self.state["armed"] and self.state["fault"] == "memory-query":
+            raise AssertionError("memory query accessed filesystem")
         condition = self.state.get("evidence_condition", "")
         if file == self.state.get("evidence_core"):
             if condition == "read-error":
@@ -1441,7 +1457,15 @@ class RecordingFaults:
         ):
             self.state["armed"] = False
             raise OSError("write failed")
-        return self.original_replace(source, destination, *args, **kwargs)
+        result = self.original_replace(source, destination, *args, **kwargs)
+        if (
+            self.state["armed"]
+            and self.state["fault"] == "marker-replace-after"
+            and Path(destination).name == ".trajectory.commit.json"
+        ):
+            self.state["armed"] = False
+            raise OSError("write failed")
+        return result
 
     def sync_file(self, descriptor):
         info = os.fstat(descriptor)
@@ -1476,6 +1500,7 @@ class RecordingFaults:
         return self.original_sync(descriptor)
 
     def lock_file(self, *args, **kwargs):
+        self.state.setdefault("lock_descriptors", []).append(args[0])
         if self.state["armed"] and self.state["fault"] == "lock-io":
             self.state["armed"] = False
             raise OSError(errno.EIO, "write failed")
@@ -1486,6 +1511,8 @@ class RecordingFaults:
         return self.state
 
     def inspect_entry(self, path, *args, **kwargs):
+        if self.state["armed"] and self.state["fault"] == "memory-query":
+            raise AssertionError("memory query accessed filesystem")
         condition = self.state.get("evidence_condition")
         if (path == self.state.get("evidence_marker") and condition == "marker-error") or (
             path == self.state.get("evidence_core")
@@ -1495,6 +1522,8 @@ class RecordingFaults:
         return self.original_lstat(path, *args, **kwargs)
 
     def inspect_target(self, path, *args, **kwargs):
+        if self.state["armed"] and self.state["fault"] == "memory-query":
+            raise AssertionError("memory query accessed filesystem")
         condition = self.state.get("evidence_condition")
         if kwargs.get("follow_symlinks", True) and (
             (path == self.state.get("evidence_core") and condition == "canonical-target-error")
@@ -1504,6 +1533,8 @@ class RecordingFaults:
         return self.original_stat(path, *args, **kwargs)
 
     def inspect_open_file(self, descriptor):
+        if self.state["armed"] and self.state["fault"] == "memory-query":
+            raise AssertionError("memory query accessed filesystem")
         observed = self.original_fstat(descriptor)
         if (
             self.state.get("evidence_condition") == "short-read"
@@ -1526,6 +1557,8 @@ def recording_faults(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(Path, "lstat", lambda path, *args, **kwargs: faults.inspect_entry(path, *args, **kwargs))
     monkeypatch.setattr(Path, "stat", lambda path, *args, **kwargs: faults.inspect_target(path, *args, **kwargs))
     monkeypatch.setattr(os, "fstat", faults.inspect_open_file)
+    monkeypatch.setattr(os, "open", faults.open_descriptor)
+    monkeypatch.setattr(os, "mkdir", faults.make_directory)
     return faults.arm
 
 
@@ -1546,6 +1579,9 @@ def test_durable_prefix_and_retry_keep_one_payload(
     tmp_path: Path, recording_faults, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
     writer = Trajectory(iteration_dir=tmp_path)
+    if fault == "data-directory-sync":
+        with pytest.raises(ValueError):
+            writer.append(step=0, action={}, reward=1.0, observation=[])
     step = 1 if fault == "data-directory-sync" else 2
     if step == 2:
         writer.append(step=1, action={"x": 1}, reward=0.1, observation=[10.0], env_params={"context": "A"})
@@ -1611,30 +1647,45 @@ def test_durable_prefix_and_retry_keep_one_payload(
 
 @pytest.mark.parametrize(
     "fault",
-    ["lock-io", "initial-directory-sync", "marker-write", "marker-sync", "marker-replace", "published-directory-sync"],
+    [
+        "lock-io",
+        "initial-directory-sync",
+        "marker-write",
+        "marker-sync",
+        "marker-replace",
+        "marker-replace-after",
+        "published-directory-sync",
+    ],
 )
 def test_first_publication_failure_exposes_no_trial(tmp_path: Path, recording_faults, fault: str) -> None:
     directory = tmp_path / "new" / "history"
+    writer = Trajectory(iteration_dir=directory)
     state = recording_faults(fault, directory, 0)
 
     with pytest.raises(OSError, match="write failed") as error:
-        Trajectory(iteration_dir=directory)
+        writer.append(step=1, action={}, reward=1.0, observation=[1.0])
 
     if fault == "lock-io":
         assert error.value.errno == errno.EIO
+    if state.get("lock_descriptors"):
+        with pytest.raises(OSError) as closed:
+            os.fstat(state["lock_descriptors"][-1])
+        assert closed.value.errno == errno.EBADF
     failed_syncs = list(state["directory_syncs"])
     if fault == "initial-directory-sync":
         assert not directory.exists() and not directory.parent.exists()
     assert not (directory / "trajectory.csv").exists()
     assert not (directory / "metadata.csv").exists()
     assert not Trajectory.load(directory, missing_ok=True).records()
-    mode = "resume" if (directory / ".trajectory.commit.json").exists() else "create"
-    writer = Trajectory(iteration_dir=directory, mode=mode)
+    marker = directory / ".trajectory.commit.json"
+    empty_marker = json.loads(marker.read_text()) if marker.exists() else None
+    writer.append(step=1, action={}, reward=1.0, observation=[1.0])
     if fault == "initial-directory-sync":
         retry_syncs = state["directory_syncs"][len(failed_syncs) :]
         assert directory.stat().st_ino in retry_syncs
         assert directory.parent.stat().st_ino in retry_syncs
-    writer.append(step=1, action={}, reward=1.0, observation=[1.0])
+    if empty_marker is not None:
+        assert json.loads(marker.read_text())["history_id"] == empty_marker["history_id"]
     assert [record.step for record in Trajectory.load(directory).records()] == [1]
 
 
@@ -1648,11 +1699,13 @@ def test_explicit_history_modes_preserve_bytes_and_single_owner(tmp_path: Path, 
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
 
     with pytest.raises(ValueError, match="history already exists"):
-        Trajectory(iteration_dir=tmp_path)
+        Trajectory(iteration_dir=tmp_path).append(step=1, action={}, reward=1.0, observation=[])
     writer = Trajectory(iteration_dir=tmp_path, mode="resume" if managed else "adopt")
     for mode in ("create", "resume", "adopt"):
         with pytest.raises(RuntimeError, match="writer"):
-            Trajectory(iteration_dir=tmp_path, mode=mode)
+            competitor = Trajectory(iteration_dir=tmp_path, mode=mode)
+            if mode == "create":
+                competitor.append(step=1, action={}, reward=1.0, observation=[])
     assert {name: (tmp_path / name).read_bytes() for name in before} == before
     loaded = Trajectory.load(tmp_path)
     assert len(loaded) == 1 and loaded.records()[0]["note"] == "left\rright"
@@ -1789,7 +1842,7 @@ def test_lifecycle_and_schema_refusals_preserve_history(tmp_path: Path, refusal:
         destination = directory / "ordinary-file"
         destination.write_text("preserve")
         with pytest.raises(FileExistsError):
-            Trajectory(iteration_dir=destination)
+            Trajectory(iteration_dir=destination).append(step=1, action={}, reward=1.0, observation=[])
         assert destination.read_text() == "preserve"
         return
     if refusal in {"symlink", "hardlink", "nonregular"}:
@@ -1802,7 +1855,7 @@ def test_lifecycle_and_schema_refusals_preserve_history(tmp_path: Path, refusal:
             operation = {"symlink": destination.symlink_to, "hardlink": destination.hardlink_to}[refusal]
             operation(target)
         with pytest.raises(trajectory_module.TrajectoryLoadError):
-            Trajectory(iteration_dir=directory)
+            Trajectory(iteration_dir=directory).append(step=1, action={}, reward=1.0, observation=[])
         assert target.read_text() == "preserve"
         assert not (directory / ".trajectory.commit.json").exists()
         return
@@ -1827,7 +1880,7 @@ def test_lifecycle_and_schema_refusals_preserve_history(tmp_path: Path, refusal:
             else {"mode": "resume", "dataframe": lazy_imports.lazy.pd.DataFrame()}
         )
         with pytest.raises(ValueError):
-            Trajectory(iteration_dir=directory, **options)
+            Trajectory(iteration_dir=directory, **options).append(step=1, action={}, reward=1.0, observation=[])
         assert not (directory / ".trajectory.commit.json").exists()
         return
     writer = Trajectory(iteration_dir=directory)
@@ -1930,3 +1983,91 @@ def test_paired_evidence_and_alias_identity_remain_authoritative(
         assert not core.exists()
     else:
         assert selected.read_bytes() == (core_bytes[:-1] if condition == "short-read" else core_bytes)
+
+
+@pytest.mark.parametrize("location", ["missing", "ordinary-file", "active-writer"])
+def test_memory_snapshots_ignore_writer_locations(tmp_path: Path, recording_faults, location: str) -> None:
+    directory = tmp_path / "history"
+    owner = None
+    if location == "ordinary-file":
+        directory.write_text("preserve")
+    elif location == "active-writer":
+        owner = Trajectory(iteration_dir=directory)
+        owner.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
+    artifacts = (
+        {path: path.read_bytes() for path in directory.iterdir()}
+        if location == "active-writer"
+        else {directory: directory.read_bytes()}
+        if location == "ordinary-file"
+        else {}
+    )
+    frame = lazy_imports.lazy.pd.DataFrame(
+        [{"step": 4, "action.x": 2, "reward": 0.5, "observation.metric": 3, "env_params.label": "warm"}], dtype=object
+    )
+    before = frame.copy(deep=True)
+    state = recording_faults("memory-query", directory, 0)
+    try:
+        empty = Trajectory(iteration_dir=directory)
+        warm = Trajectory(iteration_dir=directory, dataframe=frame)
+        assert empty.records() == () and empty.dataframe.empty
+        assert empty.find(action={"x": 2}) is None
+        assert [record.step for record in warm.records()] == [4]
+        found = warm.find(action={"x": 2}, env_params={"label": "warm"})
+        assert found is not None and found["observation.metric"] == 3
+        copied = warm.dataframe
+        copied.loc[0, "action.x"] = 99
+        assert warm.dataframe.loc[0, "action.x"] == 2
+        assert warm.records()[0]["env_params"] == {"label": "warm"}
+        assert frame.equals(before)
+    finally:
+        state["armed"] = False
+    assert {path: path.read_bytes() for path in artifacts} == artifacts
+    if location == "missing":
+        assert not directory.exists()
+    if owner is not None:
+        assert [record.step for record in Trajectory.load(directory).records()] == [1]
+        with pytest.raises(RuntimeError, match="writer"):
+            warm.append(step=5, action={"x": 3}, reward=2.0, observation={"metric": 4})
+        assert [record.step for record in warm.records()] == [4]
+        assert warm.dataframe.equals(before)
+        assert {path: path.read_bytes() for path in artifacts} == artifacts
+
+
+@pytest.mark.parametrize("interference", ["foreign-empty", "advanced", "nonempty-data"])
+def test_failed_activation_never_adopts_another_boundary(tmp_path: Path, recording_faults, interference: str) -> None:
+    directory = tmp_path / "history"
+    writer = Trajectory(iteration_dir=directory)
+    state = recording_faults("published-directory-sync", directory, 0)
+    with pytest.raises(OSError, match="write failed"):
+        writer.append(step=1, action={}, reward=1.0, observation=[1.0])
+    with pytest.raises(OSError) as closed:
+        os.fstat(state["lock_descriptors"][-1])
+    assert closed.value.errno == errno.EBADF
+    marker = directory / ".trajectory.commit.json"
+    empty_marker = json.loads(marker.read_text())
+    assert empty_marker["generation"] == 0 and empty_marker["last_step"] is None
+    assert Trajectory.load(directory).records() == ()
+    if interference == "foreign-empty":
+        other_directory = tmp_path / "other"
+        other = Trajectory(iteration_dir=other_directory)
+        recording_faults("published-directory-sync", other_directory, 0)
+        with pytest.raises(OSError, match="write failed"):
+            other.append(step=1, action={}, reward=1.0, observation=[1.0])
+        foreign = other_directory / marker.name
+        assert json.loads(foreign.read_text())["history_id"] != empty_marker["history_id"]
+        marker.write_bytes(foreign.read_bytes())
+    elif interference == "advanced":
+        resumed = Trajectory(iteration_dir=directory, mode="resume")
+        resumed.append(step=1, action={}, reward=2.0, observation=[2.0])
+        del resumed
+        gc.collect()
+    else:
+        (directory / "trajectory.csv").write_text("step,action,reward,observation\n")
+    artifacts = {path: path.read_bytes() for path in directory.iterdir()}
+    with pytest.raises(ValueError, match="history already exists"):
+        writer.append(step=1, action={}, reward=1.0, observation=[1.0])
+    assert writer.records() == () and writer.dataframe.empty
+    assert {path: path.read_bytes() for path in artifacts} == artifacts
+    assert [record.step for record in Trajectory.load(directory).records()] == (
+        [1] if interference == "advanced" else []
+    )
