@@ -14,7 +14,7 @@ Adhering to coding standards is crucial for maintaining the quality of the Cloud
 
 - **Code Formatting and Style:**
   - Follow PEP 8 and prefer the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) where the repository leaves a choice. Match the surrounding code.
-  - Use four spaces and the line length configured by Ruff in `pyproject.toml` (120 characters).
+  - For Python, use four spaces for indentation and the line length configured by Ruff in `pyproject.toml` (120 characters).
   - Avoid `assert` in production code.
   - All Python codes should have the license header. There should be a single blank line after the header if it is an import line. If there are no import statements and a class definition appears directly, there should be two blank lines.
   - There should be two blank lines between class definitions.
@@ -22,14 +22,12 @@ Adhering to coding standards is crucial for maintaining the quality of the Cloud
   - There should be no trailing spaces or blank lines at the end of files.
 
 - **Python imports**
-  - Use [Google-style absolute imports](https://google.github.io/styleguide/pyguide.html#22-imports). CloudAI allows
-    direct symbol imports and established relative imports within its own packages.
+  - Use [Google-style absolute imports](https://google.github.io/styleguide/pyguide.html#22-imports). CloudAI allows direct symbol imports and established relative imports within its own packages.
   - Keep imports at module scope. Reserve function-level imports for existing lazy-loading mechanisms.
 
 - **Python docstrings**
   - Omit module-level docstrings, including in `__init__.py`, unless explicitly requested.
-  - Write docstrings only when needed to explain non-obvious reasoning or complex behavior, or when Ruff
-    requires one. Keep them concise and use Google style.
+  - Write docstrings only when needed to explain non-obvious reasoning or complex behavior, or when Ruff requires one. Keep them concise and use Google style.
 
 - **Branch and Commit Guidelines:**
   - Create a branch in the main repository for your work. The branch should be deleted once it is merged.
