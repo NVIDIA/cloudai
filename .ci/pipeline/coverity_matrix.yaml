@@ -25,7 +25,7 @@ runs_on_dockers:
   # are raised: cov-analyze runs one worker per CPU and each needs its own
   # memory, so under 4Gi it drops to 1 worker and the scan takes 22-33
   # minutes. 8 CPU/32Gi keeps 8 workers and takes under 5.
-  - url: 'harbor.mellanox.com/hpcx/x86_64/coverity_2023:until_2028'
+  - url: 'il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/coverity_2023:until_2028'
     name: 'coverity_scan'
     tag: 'base'
     arch: 'x86_64'
