@@ -22,7 +22,7 @@ Adhering to coding standards is crucial for maintaining the quality of the Cloud
   - There should be no trailing spaces or blank lines at the end of files.
 
 - **Python imports**
-  - Use [Google-style absolute imports](https://google.github.io/styleguide/pyguide.html#22-imports). CloudAI allows direct symbol imports and established relative imports within its own packages.
+  - Prefer [Google-style absolute module imports](https://google.github.io/styleguide/pyguide.html#22-imports). For long CloudAI module paths, import the symbol directly from its full module path when its source is clear from context.
   - Keep imports at module scope. Reserve function-level imports for existing lazy-loading mechanisms.
 
 - **Python docstrings**
