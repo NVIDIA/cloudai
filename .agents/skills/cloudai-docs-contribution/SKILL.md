@@ -21,8 +21,8 @@ For a new guide, landing page, or substantial rewrite, read [the editorial guide
   reference details and implementation rationale distinct; no new page hierarchy for a small feature.
 - Prefer a small concrete example over vague prose. Show the actual option, input or output and explain its
   meaning; don't turn examples into exhaustive schemas or invent behavior to make an explanation sound complete.
-- Docstrings should explain non-obvious behavior, not restate names. For an unclear transformation, a short
-  input/output example is more useful than a paragraph describing the implementation.
+- Follow the [contributor guide's docstring rules](../../../CONTRIBUTING.md#development-and-coding-standards).
+  For an unclear transformation, a short input/output example can explain the behavior.
 - Check the rendered result when changing docs: list nesting, code blocks and links can look correct in source
   but fail in the published page.
 

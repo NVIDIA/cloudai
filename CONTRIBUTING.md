@@ -18,20 +18,18 @@ Adhering to coding standards is crucial for maintaining the quality of the Cloud
   - Avoid `assert` in production code.
   - All Python codes should have the license header. There should be a single blank line after the header if it is an import line. If there are no import statements and a class definition appears directly, there should be two blank lines.
   - There should be two blank lines between class definitions.
-  - Use Google style for docstrings to ensure consistency and readability.
   - Use isort to automatically sort the packages, ensuring consistency.
   - There should be no trailing spaces or blank lines at the end of files.
 
 - **Python imports**
-  - Use full package paths and import modules or packages, as in `import pathlib` followed by `pathlib.Path`.
-    Use `from package import module` when the qualified module name is unwieldy. Direct symbol imports from
-    `typing`, `collections.abc`, and `typing_extensions` follow the Google style exceptions.
-  - Direct symbol imports from CloudAI modules are allowed. Import public core APIs through `cloudai.core`,
-    as in `from cloudai.core import TestScenario`, and respect import-linter boundaries. Relative imports are
-    allowed within CloudAI packages that already use them.
-  - Put imports at the top of the module. Keep type-only imports in a module-level `if TYPE_CHECKING:` block.
-    Use `cloudai.util.lazy_imports` where heavy or optional dependencies need deferred loading. Reserve
-    function- and method-level imports for the implementation of CloudAI's existing lazy-loading mechanisms.
+  - Use [Google-style absolute imports](https://google.github.io/styleguide/pyguide.html#22-imports). CloudAI allows
+    direct symbol imports and established relative imports within its own packages.
+  - Keep imports at module scope. Reserve function-level imports for existing lazy-loading mechanisms.
+
+- **Python docstrings**
+  - Omit module-level docstrings, including in `__init__.py`, unless explicitly requested.
+  - Write docstrings only when needed to explain non-obvious reasoning or complex behavior, or when Ruff
+    requires one. Keep them concise and use Google style.
 
 - **Branch and Commit Guidelines:**
   - Create a branch in the main repository for your work. The branch should be deleted once it is merged.
