@@ -16,7 +16,9 @@ maintenance releases do not move the default backward. All published releases re
 
 Stable GitHub releases publish directly to production in one job. Review documentation beforehand
 using manual previews. The job resolves the tagged commit and reads the latest
-production version state, preserving published dev and other release versions.
+production version state, preserving published dev and other release versions. After a successful
+production publish, the workflow exports the live Fern site as `cloudai-docs-<tag>.pdf` and attaches
+it to that GitHub Release. Published prereleases and manual publishes do not create release PDFs.
 
 ## Where version state lives
 
@@ -42,7 +44,8 @@ Python generators or creates generated-documentation commits on source branches.
 ## One-time GitHub setup
 
 - Set the repository secret `FERN_TOKEN` for the `nvidia` organization. It serves both preview
-  and production publishing.
+  and production publishing, including the production PDF export.
+- The workflow's `GITHUB_TOKEN` needs `contents: write` to attach the PDF to the release.
 - `fern/docs.yml` uses `nvidia-cloudai.docs.buildwithfern.com/networking/cloudai`, following the NVIDIA sample
   naming convention, with public domain `docs.nvidia.com/networking/cloudai`. Coordinate activation of the
   public route with the Fern administrators.

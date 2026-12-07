@@ -5,6 +5,6 @@
     "dev": "fern docs dev --legacy"
   },
   "devDependencies": {
-    "fern-api": "5.176.0"
+    "fern-api": "5.197.0"
   }
 }
