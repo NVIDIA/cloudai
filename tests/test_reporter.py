@@ -124,6 +124,31 @@ def test_create_tarball_failure_leaves_no_tarball(
     assert not (tmp_path / "results.tgz").exists()
 
 
+def test_create_tarball_overlapping_creations_both_complete(
+    tmp_path: Path, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    (results_dir / "dummy.txt").write_text("dummy")
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    add = tarfile.TarFile.add
+    calls = 0
+
+    def add_during_another_creation(self: tarfile.TarFile, *args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            reporter.create_tarball(results_dir)
+        add(self, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile.TarFile, "add", add_during_another_creation)
+    reporter.create_tarball(results_dir)
+
+    with tarfile.open(tmp_path / "results.tgz", "r:gz") as tar:
+        assert "results/dummy.txt" in tar.getnames()
+    assert [path.name for path in tmp_path.glob("results.tgz*")] == ["results.tgz"]
+
+
 @pytest.mark.parametrize(
     "system",
     [

@@ -17,6 +17,7 @@
 import contextlib
 import logging
 import tarfile
+import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -313,7 +314,7 @@ class TarballReporter(Reporter):
 
     def create_tarball(self, directory: Path) -> None:
         tarball_path = Path(str(directory) + ".tgz")
-        partial_path = Path(str(tarball_path) + ".partial")
+        partial_path = Path(f"{tarball_path}.{uuid.uuid4().hex}.partial")
         with tarfile.open(partial_path, "w:gz") as tar:
             tar.add(directory, arcname=directory.name)
         partial_path.replace(tarball_path)
