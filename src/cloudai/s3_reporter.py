@@ -134,7 +134,6 @@ class S3UploadReporter(Reporter):
             self.upload_tarball(store, key_prefix)
 
     def _experiment_owner(self) -> str:
-        # generate-report has no in-memory experiment; read its saved owner.
         try:
             return Experiment.model_validate_json(
                 (self.results_root / "experiment.json").read_text(encoding="utf-8")
