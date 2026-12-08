@@ -27,6 +27,8 @@ import math
 import os
 import shutil
 import stat
+import subprocess
+import sys
 from ast import literal_eval
 from pathlib import Path
 from types import MappingProxyType
@@ -185,6 +187,11 @@ def test_trajectory_rejects_invalid_steps(tmp_path: Path, step: Any) -> None:
 
     with pytest.raises(ValueError, match="positive integer"):
         trajectory.append(step=step, action={"x": 1}, reward=1.0, observation={"metric": 1.0})
+    assert list(tmp_path.iterdir()) == []
+    assert trajectory.records() == () and trajectory.dataframe.empty
+    fresh = Trajectory(iteration_dir=tmp_path)
+    fresh.append(step=1, action={"x": 1}, reward=1.0, observation={"metric": 1.0})
+    assert [record.step for record in Trajectory.load(tmp_path).records()] == [1]
 
 
 def test_trajectory_rejects_non_increasing_steps(tmp_path: Path) -> None:
@@ -207,6 +214,15 @@ def test_first_row_establishes_fixed_schema(tmp_path: Path) -> None:
             observation={"metric": 2.0},
             logging={"power": 600.0},
         )
+    paths = (trajectory.output_path, trajectory.metadata_path, tmp_path / ".trajectory.commit.json")
+    committed = {path: path.read_bytes() for path in paths}
+    del trajectory
+    gc.collect()
+    resumed = Trajectory(iteration_dir=tmp_path, mode="resume")
+    with pytest.raises(ValueError, match="record fields changed"):
+        resumed.append(step=2, action={"x": 2}, reward=2.0, observation={"metric": 2.0}, logging={"power": 600})
+    assert {path: path.read_bytes() for path in paths} == committed
+    assert len(resumed) == 1
 
 
 def test_flattening_rejects_duplicate_columns(tmp_path: Path) -> None:
@@ -262,6 +278,40 @@ def test_warm_start_dataframe_is_copied_and_not_replayed(tmp_path: Path) -> None
     assert trajectory.dataframe.loc[0, "reward"] == 1.0
     assert trajectory.dataframe.loc[0, "logging.samples"] == [1, 2]
     assert not (tmp_path / "trajectory.csv").exists()
+    before = trajectory.dataframe
+    with pytest.raises(ValueError):
+        trajectory.append(step=2, action={"y": 2}, reward=2.0, observation={"metric": 3.0}, logging={"samples": [4, 5]})
+    assert trajectory.dataframe.equals(before)
+    assert list(tmp_path.iterdir()) == []
+    row = trajectory.append(
+        step=2, action={"x": 2}, reward=2.0, observation={"metric": 3.0}, logging={"samples": [4, 5]}
+    )
+    assert row["step"] == 2 and len(trajectory) == 2
+    assert [record.step for record in Trajectory.load(tmp_path).records()] == [2]
+    cold_directory = tmp_path / "fresh"
+    cold = Trajectory(iteration_dir=cold_directory)
+    cold.append(step=1, action={"x": 1}, reward=1.0, observation={"metric": 2.0})
+    cold_before = cold.dataframe
+    paths = (cold.output_path, cold.metadata_path, cold_directory / ".trajectory.commit.json")
+    committed = {path: path.read_bytes() for path in paths}
+    with pytest.raises(ValueError):
+        cold.append(step=2, action={"y": 2}, reward=2.0, observation={"metric": 3.0})
+    assert cold.dataframe.equals(cold_before)
+    assert {path: path.read_bytes() for path in paths} == committed
+    cold.append(step=2, action={"x": 2}, reward=2.0, observation={"metric": 3.0})
+    assert [record.step for record in Trajectory.load(cold_directory).records()] == [1, 2]
+    ordered_frame = before.copy(deep=True)
+    ordered_frame.loc[0, "step"] = 2
+    ordered_directory = tmp_path / "ordered"
+    ordered = Trajectory(iteration_dir=ordered_directory, dataframe=ordered_frame)
+    for step in [1, 2]:
+        with pytest.raises(ValueError, match="must increase"):
+            ordered.append(
+                step=step, action={"x": 1}, reward=1.0, observation={"metric": 2.0}, logging={"samples": [1, 2]}
+            )
+        assert not ordered_directory.exists()
+        assert ordered.dataframe.equals(ordered_frame)
+        assert [record.step for record in ordered.records()] == [2]
 
 
 @pytest.mark.parametrize(
@@ -647,6 +697,14 @@ def test_load_accepts_an_explicit_csv_with_its_sibling_metadata(tmp_path: Path) 
     with pytest.raises(trajectory_module.TrajectoryLoadError, match=r"metadata\.csv"):
         Trajectory.load(csv_path, include_inline_metadata=False)
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == original_files
+    linked_directory = tmp_path / "custom-link"
+    linked_directory.mkdir()
+    linked = linked_directory / "trajectory.csv"
+    linked.symlink_to(csv_path)
+    (linked_directory / "metadata.csv").write_text("step,env_params.site\n1,adjacent\n")
+    custom = Trajectory.load(linked).records()[0]
+    assert custom["env_params"] == {"site": "adjacent"}
+    assert custom["execution"] == {"ticket": "inline"}
 
 
 @pytest.mark.parametrize("with_metadata", [False, True])
@@ -1319,11 +1377,12 @@ def test_review_successful_snapshot_copying_keeps_supported_container_shapes(
 
 
 def test_review_snapshot_refusal_precedes_publication_and_allows_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recording_faults
 ) -> None:
     trajectory = Trajectory(iteration_dir=tmp_path)
-    with pytest.raises(ValueError):
-        trajectory.append(step=0, action={}, reward=1.0, observation=[])
+    recording_faults("core-write", tmp_path, 1)
+    with pytest.raises(OSError, match="write failed"):
+        trajectory.append(step=1, action={"x": 1}, reward=1, observation=[], env_params={"label": "001"})
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
 
     def refuse_snapshot(*args, **kwargs):
@@ -1430,7 +1489,9 @@ class RecordingFaults:
         if self.state["armed"] and self.state["fault"] == "memory-query":
             raise AssertionError("memory query accessed filesystem")
         condition = self.state.get("evidence_condition", "")
-        if file == self.state.get("evidence_core"):
+        if file == self.state.get("evidence_core") or (
+            condition.startswith("publish-after-") and file == self.state.get("evidence_selected")
+        ):
             if condition == "read-error":
                 raise PermissionError("read unavailable")
             saved = self.state["evidence_saved_marker"]
@@ -1477,11 +1538,19 @@ class RecordingFaults:
                 for path in (self.state["directory"] / "trajectory.csv", self.state["directory"] / "metadata.csv")
                 if path.exists()
             }
-            fail = (self.state["fault"] == "csv-sync" and info.st_ino in data_inodes) or (
-                self.state["fault"] == "marker-sync"
-                and stat.S_ISREG(info.st_mode)
-                and info.st_size > 0
-                and info.st_ino not in data_inodes
+            fail = (
+                (self.state["fault"] == "csv-sync" and info.st_ino in data_inodes)
+                or (
+                    self.state["fault"] == "metadata-sync"
+                    and (self.state["directory"] / "metadata.csv").exists()
+                    and info.st_ino == (self.state["directory"] / "metadata.csv").stat().st_ino
+                )
+                or (
+                    self.state["fault"] == "marker-sync"
+                    and stat.S_ISREG(info.st_mode)
+                    and info.st_size > 0
+                    and info.st_ino not in data_inodes
+                )
             )
             marker = self.state["directory"] / ".trajectory.commit.json"
             if self.state["fault"] in ("data-directory-sync", "published-directory-sync") and stat.S_ISDIR(
@@ -1573,6 +1642,7 @@ def recording_faults(monkeypatch: pytest.MonkeyPatch):
         "marker-replace",
         "data-directory-sync",
         "published-directory-sync",
+        "metadata-sync",
     ],
 )
 def test_durable_prefix_and_retry_keep_one_payload(
@@ -1580,8 +1650,9 @@ def test_durable_prefix_and_retry_keep_one_payload(
 ) -> None:
     writer = Trajectory(iteration_dir=tmp_path)
     if fault == "data-directory-sync":
-        with pytest.raises(ValueError):
-            writer.append(step=0, action={}, reward=1.0, observation=[])
+        recording_faults("core-write", tmp_path, 1)
+        with pytest.raises(OSError, match="write failed"):
+            writer.append(step=1, action={"x": 1}, reward=0.2, observation=[20.0], env_params={"context": "B"})
     step = 1 if fault == "data-directory-sync" else 2
     if step == 2:
         writer.append(step=1, action={"x": 1}, reward=0.1, observation=[10.0], env_params={"context": "A"})
@@ -1960,6 +2031,10 @@ def test_paired_evidence_and_alias_identity_remain_authoritative(
     saved_marker = tmp_path / "saved-marker.json"
     if condition.startswith("publish-after-"):
         marker.rename(saved_marker)
+        linked_directory = tmp_path / "late-link"
+        linked_directory.mkdir()
+        selected = linked_directory / ("trajectory.csv" if condition == "publish-after-read" else "history.csv")
+        selected.symlink_to(core)
     if condition == "canonical-entry-error":
         assert [record.step for record in Trajectory.load(selected).records()] == [1]
     state = recording_faults("evidence", tmp_path, 1)
@@ -1973,6 +2048,7 @@ def test_paired_evidence_and_alias_identity_remain_authoritative(
     )
     if condition in ["canonical-link", "canonical-target-missing", "publish-after-read", "publish-after-read-error"]:
         assert [record.step for record in Trajectory.load(selected).records()] == [1]
+        assert Trajectory.load(selected).records()[0]["env_params"] == {"context": "A"}
     else:
         with pytest.raises(trajectory_module.TrajectoryLoadError):
             Trajectory.load(selected)
@@ -2027,7 +2103,7 @@ def test_memory_snapshots_ignore_writer_locations(tmp_path: Path, recording_faul
     if owner is not None:
         assert [record.step for record in Trajectory.load(directory).records()] == [1]
         with pytest.raises(RuntimeError, match="writer"):
-            warm.append(step=5, action={"x": 3}, reward=2.0, observation={"metric": 4})
+            warm.append(step=5, action={"x": 3}, reward=2.0, observation={"metric": 4}, env_params={"label": "warm"})
         assert [record.step for record in warm.records()] == [4]
         assert warm.dataframe.equals(before)
         assert {path: path.read_bytes() for path in artifacts} == artifacts
@@ -2071,3 +2147,219 @@ def test_failed_activation_never_adopts_another_boundary(tmp_path: Path, recordi
     assert [record.step for record in Trajectory.load(directory).records()] == (
         [1] if interference == "advanced" else []
     )
+
+
+@pytest.mark.parametrize("refusal", ["core-overlap", "payload", "nul", "snapshot"])
+def test_first_append_refusals_leave_the_location_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
+) -> None:
+    directory = tmp_path / "history"
+    writer = Trajectory(iteration_dir=directory)
+    action: dict[str, Any] = {"x": object() if refusal == "payload" else 1}
+    values: dict[str, Any] = (
+        {"action.extra": 1} if refusal == "core-overlap" else {"label": "A\x00B" if refusal == "nul" else "A"}
+    )
+
+    def refuse_snapshot(*args, **kwargs):
+        raise TypeError("snapshot refused")
+
+    with monkeypatch.context() as boundary:
+        if refusal == "snapshot":
+            boundary.setattr(trajectory_module, "TrajectoryRecord", refuse_snapshot)
+        with pytest.raises((ValueError, TypeError, trajectory_module.TrajectoryLoadError)):
+            writer.append(step=1, action=action, reward=1.0, observation=[1.0], **values)
+    assert not directory.exists()
+    assert writer.records() == () and writer.dataframe.empty
+    fresh = Trajectory(iteration_dir=directory)
+    fresh.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
+    assert [record.step for record in Trajectory.load(directory).records()] == [1]
+
+
+@pytest.mark.parametrize("kind", ["finite", "nested-nonfinite", "metadata-null", "ndarray"])
+def test_same_step_retries_preserve_the_original_observation_identity(
+    tmp_path: Path, recording_faults, kind: str
+) -> None:
+    writer = Trajectory(iteration_dir=tmp_path)
+    value = [float("nan"), {"high": float("inf"), "low": float("-inf")}] if kind == "nested-nonfinite" else 1.0
+    fresh_value = [float("nan"), {"high": float("inf"), "low": float("-inf")}] if kind == "nested-nonfinite" else 1.0
+    payload: dict[str, Any] = {"step": 1, "action": {"x": 1}, "reward": 1.0, "observation": {"loss": value}}
+    changed = {**payload, "observation": {"accuracy": value}}
+    matching = {**payload, "observation": {"loss": fresh_value}}
+    if kind == "metadata-null":
+        payload["env_params"] = {"label": None}
+        matching["env_params"] = {"label": None}
+        changed = {**payload, "env_params": {"label": ""}}
+    elif kind == "ndarray":
+        payload["observation"] = lazy_imports.lazy.np.array([1], dtype="int32")
+        matching["observation"] = lazy_imports.lazy.np.array([1], dtype="int32")
+        changed = {**payload, "observation": lazy_imports.lazy.np.array([1], dtype="int64")}
+    recording_faults("metadata-write", tmp_path, 1)
+    with pytest.raises(OSError, match="write failed"):
+        writer.append(**payload)
+    paths = (writer.output_path, writer.metadata_path, tmp_path / ".trajectory.commit.json")
+    pending = {path: path.read_bytes() if path.exists() else None for path in paths}
+    with pytest.raises(ValueError):
+        writer.append(**changed)
+    assert {path: path.read_bytes() if path.exists() else None for path in paths} == pending
+    assert writer.records() == ()
+    row = writer.append(**matching)
+    committed = {path: path.read_bytes() for path in paths}
+    with pytest.raises(ValueError):
+        writer.append(**changed)
+    assert {path: path.read_bytes() for path in paths} == committed
+    returned = writer.append(**payload)
+    lazy_imports.lazy.pd.testing.assert_series_equal(row, returned, check_names=False)
+    lazy_imports.lazy.np.testing.assert_equal(writer.records()[0]["observation"], payload["observation"])
+    assert set(row.index) == set(returned.index) == set(writer.dataframe.columns)
+    if kind == "ndarray":
+        assert returned["observation"].dtype == payload["observation"].dtype
+    stored_before = Trajectory.load(writer.output_path).dataframe.iloc[0]
+    del writer
+    gc.collect()
+    resumed = Trajectory(iteration_dir=tmp_path, mode="resume")
+    resumed_payload = dict(matching)
+    if kind != "ndarray":
+        resumed_payload["observation"] = {"unrecorded": matching["observation"]["loss"]}
+    stored = resumed.append(**resumed_payload)
+    lazy_imports.lazy.pd.testing.assert_series_equal(stored_before, stored, check_names=False)
+    assert "observation.unrecorded" not in stored and "observation.loss" not in stored
+    assert isinstance(stored["observation"], list)
+    assert {path: path.read_bytes() for path in paths} == committed
+    assert len(resumed) == 1
+
+
+def test_resume_synchronizes_the_visible_boundary_before_acknowledgment(tmp_path: Path, recording_faults) -> None:
+    writer = Trajectory(iteration_dir=tmp_path)
+    writer.append(step=1, action={}, reward=1.0, observation=[1.0])
+    recording_faults("published-directory-sync", tmp_path, 2)
+    with pytest.raises(OSError, match="write failed"):
+        writer.append(step=2, action={}, reward=2.0, observation=[2.0])
+    assert [record.step for record in Trajectory.load(tmp_path).records()] == [1, 2]
+    paths = (writer.output_path, writer.metadata_path, tmp_path / ".trajectory.commit.json")
+    visible = {path: path.read_bytes() for path in paths}
+    del writer
+    gc.collect()
+    state = recording_faults("published-directory-sync", tmp_path, 2)
+    with pytest.raises(OSError, match="write failed"):
+        Trajectory(iteration_dir=tmp_path, mode="resume")
+    with pytest.raises(OSError) as closed:
+        os.fstat(state["lock_descriptors"][-1])
+    assert closed.value.errno == errno.EBADF
+    assert {path: path.read_bytes() for path in paths} == visible
+    failed_syncs = len(state["directory_syncs"])
+    resumed = Trajectory(iteration_dir=tmp_path, mode="resume")
+    assert tmp_path.stat().st_ino in state["directory_syncs"][failed_syncs:]
+    returned = resumed.append(step=2, action={}, reward=2.0, observation=[2.0])
+    assert returned["step"] == 2 and len(resumed) == 2
+    assert {path: path.read_bytes() for path in paths} == visible
+
+
+def test_active_writer_fork_keeps_parent_ownership_and_releases_child_descriptors(tmp_path: Path) -> None:
+    worker = Path(__file__).parent / "ref_data" / "trajectory" / "fork_owner.py"
+    result = subprocess.run([sys.executable, str(worker), str(tmp_path)], capture_output=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stderr.decode()
+    assert json.loads(result.stdout) == {
+        "child_write_rejected": True,
+        "child_memory_rows": 1,
+        "parent_lock_held": True,
+        "parent_release_allows_resume": True,
+        "parent_rows_after_resume": [1],
+        "child_alive_until_release": True,
+        "parent_memory_rows": 0,
+        "child_exit": 0,
+    }
+    assert [record.step for record in Trajectory.load(tmp_path / "history").records()] == [1]
+
+
+@pytest.mark.parametrize("alias_name", ["trajectory.csv", "history.csv"])
+def test_linked_histories_keep_the_owning_publication(
+    tmp_path: Path, recording_faults, alias_name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "origin"
+    writer = Trajectory(iteration_dir=directory)
+    writer.append(step=1, action={"x": 1}, reward=1.0, observation=[], env_params={"context": "origin"})
+    recording_faults("marker-replace", directory, 2)
+    with pytest.raises(OSError, match="write failed"):
+        writer.append(step=2, action={"x": 2}, reward=2.0, observation=[], env_params={"context": "origin"})
+    visible = [dict(record) for record in Trajectory.load(directory).records()]
+    linked_directory = tmp_path / "links"
+    linked_directory.mkdir()
+    (linked_directory / "metadata.csv").write_text("step,env_params.context\n1,wrong\n2,wrong\n")
+    alias = linked_directory / alias_name
+    alias.symlink_to(writer.output_path)
+    assert [dict(record) for record in Trajectory.load(alias).records()] == visible
+    local_directory = tmp_path / "local"
+    local = Trajectory(iteration_dir=local_directory)
+    local.append(step=1, action={"x": 999}, reward=9.0, observation=[], env_params={"context": "local"})
+    local.output_path.unlink()
+    local.output_path.symlink_to(writer.output_path)
+    for source in [local_directory, local.output_path]:
+        with pytest.raises(trajectory_module.TrajectoryLoadError):
+            Trajectory.load(source)
+    assert [dict(record) for record in Trajectory.load(directory).records()] == visible
+    markerless = tmp_path / "markerless"
+    markerless.mkdir()
+    shutil.copyfile(writer.output_path, markerless / "trajectory.csv")
+    shutil.copyfile(writer.metadata_path, markerless / "metadata.csv")
+    relative = Path("markerless") / "alias.csv"
+    (tmp_path / relative).symlink_to("trajectory.csv")
+    with monkeypatch.context() as location:
+        location.chdir(tmp_path)
+        imported = Trajectory.load(relative).records()
+        assert all(record.source == relative for record in imported)
+        assert [record.step for record in imported] == [1, 2]
+    actual = {}
+    expected = {}
+    for phase in ["target-sidecar", "missing-target-sidecar"]:
+        target_directory = tmp_path / phase / "target"
+        selected_directory = tmp_path / phase / "selected"
+        target_directory.mkdir(parents=True)
+        selected_directory.mkdir()
+        shutil.copyfile(writer.output_path, target_directory / "trajectory.csv")
+        if phase == "target-sidecar":
+            shutil.copyfile(writer.metadata_path, target_directory / "metadata.csv")
+        selected = selected_directory / alias_name
+        selected.symlink_to(target_directory / "trajectory.csv")
+        (selected_directory / "metadata.csv").write_text("step,env_params.context\n1,selected\n2,selected\n")
+        records = Trajectory.load(selected).records()
+        actual[phase] = {
+            "sources": [record.source for record in records],
+            "contexts": [record.get("env_params", {}) for record in records],
+            "steps": [record.step for record in records],
+        }
+        expected[phase] = {
+            "sources": [selected, selected],
+            "contexts": [{"context": "selected"}, {"context": "selected"}],
+            "steps": [1, 2],
+        }
+    assert actual == expected
+    for mode in ["publish-after-read", "publish-after-read-error"]:
+        late_directory = tmp_path / f"relative-{mode}"
+        late_directory.mkdir()
+        late_core = late_directory / "trajectory.csv"
+        shutil.copyfile(writer.output_path, late_core)
+        shutil.copyfile(writer.metadata_path, late_directory / "metadata.csv")
+        late_marker = late_directory / ".trajectory.commit.json"
+        committed_marker = (directory / late_marker.name).read_bytes()
+        late_marker.write_bytes(committed_marker)
+        saved_marker = late_marker.rename(late_directory / "saved-marker.json")
+        relative_alias = Path(late_directory.name) / "alias.csv"
+        (tmp_path / relative_alias).symlink_to("trajectory.csv")
+        state = recording_faults("evidence", late_directory, 1)
+        state.update(
+            evidence_condition=mode,
+            evidence_core=late_core,
+            evidence_selected=relative_alias,
+            evidence_marker=late_marker,
+            evidence_saved_marker=saved_marker,
+            evidence_bytes=late_core.read_bytes(),
+        )
+        try:
+            with monkeypatch.context() as location:
+                location.chdir(tmp_path)
+                published = Trajectory.load(relative_alias).records()
+                assert [record.step for record in published] == [1]
+                assert all(record.source == relative_alias for record in published)
+        finally:
+            state.pop("evidence_condition")
+        assert late_marker.read_bytes() == committed_marker

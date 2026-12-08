@@ -178,9 +178,12 @@ class Trajectory:
         self._writer_finalizer = weakref.finalize(self, os.close, descriptor)
         try:
             self._open_writer(mode)
+            self._writer_pid = os.getpid()
+            os.register_at_fork(after_in_child=self._writer_finalizer)
         except BaseException:
             self._writer_finalizer()
             self._writer_finalizer = None
+            self._writer_pid = None
             raise
         self._create_boundary = None
 
@@ -193,34 +196,47 @@ class Trajectory:
         include_inline_metadata: bool = True,
     ) -> Trajectory:
         source = Path(source)
-        path, _, artifact_present = cls._locate_artifacts(source)
-        if path.name != cls.file_name and (
-            not artifact_present[path] or not _canonical_commit_applies(path, path.parent / cls.file_name)
-        ):
+        path, _, artifact_present, target = cls._locate_artifacts(source)
+        locally_owned = path.name == cls.file_name or (
+            artifact_present[path] and _canonical_commit_applies(path, path.parent / cls.file_name)
+        )
+        if target is not None and locally_owned:
+            local_marker = _read_commit(path.parent)
+            if local_marker is not None:
+                return cls._load_snapshot(path, local_marker, missing_ok, include_inline_metadata)
+        if target is None and not locally_owned:
             return cls._load_snapshot(path, None, missing_ok, include_inline_metadata)
 
-        marker = _read_commit(path.parent)
+        managed_path = path if target is None else target
+        marker = _read_commit(managed_path.parent)
         try:
-            loaded = cls._load_snapshot(path, marker, missing_ok, include_inline_metadata)
+            loaded = cls._load_snapshot(
+                path if marker is None else managed_path, marker, missing_ok, include_inline_metadata
+            )
         except TrajectoryLoadError:
             if marker is not None:
                 raise
-            marker = _read_commit(path.parent)
+            marker = _read_commit(managed_path.parent)
             if marker is None:
                 raise
         else:
             if marker is not None:
                 return loaded
-            marker = _read_commit(path.parent)
+            marker = _read_commit(managed_path.parent)
             if marker is None:
                 return loaded
-        return cls._load_snapshot(path, marker, missing_ok, include_inline_metadata)
+        return cls._load_snapshot(managed_path, marker, missing_ok, include_inline_metadata)
 
     @classmethod
-    def _locate_artifacts(cls, source: Path) -> tuple[Path, Path, dict[Path, bool]]:
+    def _locate_artifacts(cls, source: Path) -> tuple[Path, Path, dict[Path, bool], Path | None]:
+        target = None
         try:
             path = source / cls.file_name if source.is_dir() else source
-        except OSError as error:
+            if path.is_symlink():
+                resolved = path.resolve(strict=True)
+                if resolved.name == cls.file_name and resolved.parent != path.parent.resolve():
+                    target = resolved
+        except (OSError, RuntimeError) as error:
             raise TrajectoryLoadError(source, f"cannot inspect artifact: {error}") from error
         sidecar = path.parent / cls.metadata_file_name
         artifact_present: dict[Path, bool] = {}
@@ -233,7 +249,7 @@ class Trajectory:
                 raise TrajectoryLoadError(candidate, f"cannot inspect artifact: {error}") from error
             else:
                 artifact_present[candidate] = True
-        return path, sidecar, artifact_present
+        return path, sidecar, artifact_present, target
 
     @classmethod
     def _read_metadata(
@@ -405,32 +421,39 @@ class Trajectory:
         observation: object,
         **values: object,
     ) -> pd.Series:
-        if self._writer_mode is not None and self._writer_finalizer is None:
-            self._activate_writer(self._writer_mode)
-        if self._writer_finalizer is None or not self._writer_finalizer.alive:
+        if self._writer_pid is not None and self._writer_pid != os.getpid():
+            raise RuntimeError("trajectory writer belongs to another process")
+        if self._writer_mode is None or (self._writer_finalizer is not None and not self._writer_finalizer.alive):
             raise RuntimeError("loaded trajectories are read-only; open an explicit resume or adopt writer")
-        self._validate_writer_paths()
+        if self._writer_finalizer is not None:
+            self._validate_writer_paths()
         record, snapshot, core_row, metadata_row = self._prepare_record(step, action, reward, observation, values)
         core_header, core_bytes = _encode_csv_row(core_row, self._headers.get("trajectory"))
         metadata_header, metadata_bytes = _encode_csv_row(metadata_row, self._headers.get("metadata"))
+        if self._writer_finalizer is None:
+            if self._rows and step <= self._rows[-1]["step"]:
+                raise ValueError(f"trajectory steps must increase: last step is {self._rows[-1]['step']}, got {step}")
+            self._activate_writer(self._writer_mode)
         record_digest = hashlib.sha256(core_bytes + b"\x00" + metadata_bytes).hexdigest()
         legacy_digest = _legacy_record_digest(
             tuple(core_row[name] for name in core_header), tuple(metadata_row[name] for name in metadata_header)
         )
-        if self._reconcile_retry(step, (record_digest, legacy_digest)):
-            return _copy_series(lazy.pd.Series(record, dtype=object))
+        if self._reconcile_retry(step, (record_digest, legacy_digest), record, snapshot):
+            return _copy_series(lazy.pd.Series(self._rows[-1], dtype=object))
         if self._rows and step <= self._rows[-1]["step"]:
             raise ValueError(f"trajectory steps must increase: last step is {self._rows[-1]['step']}, got {step}")
         publication, payloads, hashes = self._prepare_publication(
             step, record_digest, (core_header, core_bytes), (metadata_header, metadata_bytes)
         )
-        self._pending = {
-            "publication": publication,
-            "hashes": hashes,
-            "headers": {"trajectory": core_header, "metadata": metadata_header},
-            "record": record,
-            "snapshot": snapshot,
-        }
+        if self._pending is None:
+            self._pending = {
+                "publication": publication,
+                "hashes": hashes,
+                "headers": {"trajectory": core_header, "metadata": metadata_header},
+                "record": record,
+                "snapshot": snapshot,
+            }
+        record = self._pending["record"]
         self._recover_tails()
         _append_synced(self.output_path, payloads[0])
         _append_synced(self.metadata_path, payloads[1])
@@ -547,6 +570,12 @@ class Trajectory:
         self._writer_mode: Literal["create", "resume", "adopt"] | None = None
         self._create_boundary: dict[str, Any] | None = None
 
+        self._schema_columns = (
+            frozenset(self._dataframe.columns) if dataframe is not None and len(self._dataframe.columns) else None
+        )
+        self._last_append: tuple[dict[str, Any], TrajectoryRecord] | None = None
+        self._writer_pid: int | None = None
+
     @classmethod
     def _load_snapshot(
         cls,
@@ -555,7 +584,7 @@ class Trajectory:
         missing_ok: bool,
         include_inline_metadata: bool,
     ) -> Trajectory:
-        path, sidecar, artifact_present = cls._locate_artifacts(path)
+        path, sidecar, artifact_present, _ = cls._locate_artifacts(path)
         loaded = cls.__new__(cls)
         loaded._initialize_state(path.parent)
         loaded._source_path = path
@@ -622,6 +651,8 @@ class Trajectory:
             record.update({name: _snapshot_value(value) for name, value in flattened.items()})
         if any(name.split(".", maxsplit=1)[0] in self._core_domains for name in values):
             raise ValueError("metadata overlaps a core trajectory domain")
+        if self._schema_columns is not None and frozenset(record) != self._schema_columns:
+            raise ValueError(f"record fields changed: expected {sorted(self._schema_columns)}, got {sorted(record)}")
         core_row = {
             "step": step,
             "action": action,
@@ -684,6 +715,8 @@ class Trajectory:
                 setattr(self, name, getattr(loaded, name))
             if marker is None:
                 marker = self._adopt_legacy()
+            else:
+                _sync_directory(self._iteration_dir)
         self._publication = marker
         for name, path in (("trajectory", self.output_path), ("metadata", self.metadata_path)):
             data = _read_prefix(path, marker[name], marker["history_id"])
@@ -755,10 +788,20 @@ class Trajectory:
         publication.update(generation=publication["generation"] + 1, last_step=step, last_record_sha256=record_digest)
         return publication, (payloads[0], payloads[1]), hashes
 
-    def _reconcile_retry(self, step: int, record_digests: tuple[str, str]) -> bool:
+    def _reconcile_retry(
+        self,
+        step: int,
+        record_digests: tuple[str, str],
+        record: dict[str, Any],
+        snapshot: TrajectoryRecord,
+    ) -> bool:
         if self._pending is not None:
             pending = self._pending["publication"]
             if step != pending["last_step"] or pending["last_record_sha256"] not in record_digests:
+                raise ValueError("retry payload differs from the pending trajectory record")
+            if not _retry_payload_matches(record, self._pending["record"]) or not _retry_payload_matches(
+                snapshot._domains, self._pending["snapshot"]._domains
+            ):
                 raise ValueError("retry payload differs from the pending trajectory record")
 
         marker = _read_commit(self._iteration_dir)
@@ -775,6 +818,11 @@ class Trajectory:
                 raise ValueError(
                     "trajectory steps must increase; retry payload differs from the committed record at the same step"
                 )
+            if self._last_append is not None and (
+                not _retry_payload_matches(record, self._last_append[0])
+                or not _retry_payload_matches(snapshot._domains, self._last_append[1]._domains)
+            ):
+                raise ValueError("retry payload differs from the committed trajectory record")
             return True
         return False
 
@@ -793,6 +841,9 @@ class Trajectory:
                 index.setdefault(tuple(_hashable_key(record[field]) for field in fields), []).append(position)
         self._frame_dirty = True
         self._records.append(pending["snapshot"])
+        self._last_append = (record, pending["snapshot"])
+        if self._schema_columns is None:
+            self._schema_columns = frozenset(record)
         self._pending = None
 
 
@@ -1298,3 +1349,19 @@ def _canonical_commit_applies(path: Path, canonical: Path) -> bool:
     except OSError as error:
         raise TrajectoryLoadError(path, f"cannot determine commit ownership against {canonical}: {error}") from error
     return os.path.samestat(selected_state, canonical_state)
+
+
+def _retry_payload_matches(left: Any, right: Any) -> bool:
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, Mapping):
+        return set(left) == set(right) and all(_retry_payload_matches(left[name], right[name]) for name in left)
+    if isinstance(left, Sequence) and not isinstance(left, (str, bytes)):
+        return len(left) == len(right) and all(_retry_payload_matches(a, b) for a, b in zip(left, right, strict=True))
+    if isinstance(left, lazy.np.ndarray):
+        return (
+            left.dtype == right.dtype
+            and left.shape == right.shape
+            and all(_retry_payload_matches(a, b) for a, b in zip(left.flat, right.flat, strict=True))
+        )
+    return _csv_cell(left) == _csv_cell(right)

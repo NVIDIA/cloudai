@@ -153,9 +153,10 @@ loads as empty without that flag. Partial or corrupt histories still raise.
 ## Writing DSE Trajectories
 
 `Trajectory(iteration_dir=path)` starts with an in-memory history. Construction
-and queries do not create files or acquire writer ownership. The first
-`append()` creates the durable history and acquires its exclusive writer.
-Read-only `Trajectory.load()` remains available while that writer exists.
+and queries do not create files or acquire writer ownership. The first valid
+`append()` starts recording and acquires its exclusive writer. Invalid first
+appends leave history files untouched. Read-only `Trajectory.load()` remains
+available while that writer exists.
 
 ```python
 from pathlib import Path
@@ -175,13 +176,20 @@ with TemporaryDirectory() as directory:
 | `"resume"` | Validates and continues committed history after its previous writer releases ownership. |
 | `"adopt"` | Validates markerless legacy history and establishes its commit boundary. |
 
-Each append synchronizes both CSVs before publishing `.trajectory.commit.json`.
-`metadata.csv` is created even when it contains only steps. Readers expose the
-committed prefixes; explicit resume discards unpublished tails. Durability depends
-on the filesystem honoring file and directory synchronization.
+Each append writes the step to both CSVs, then marks it complete in
+`.trajectory.commit.json`. `Trajectory.load()` reads only complete steps; explicit
+resume discards unfinished writes. `metadata.csv` is created even when it
+contains only steps.
+
+Crash recovery assumes an already durable output-directory path and a filesystem
+that honors file and directory synchronization.
 
 Retry identical values at the same step to acknowledge an interrupted append
-exactly once. A live writer refuses changed pending values, changed final values
-and older steps. A second live writer is refused. Serialized gym adapters resolve
-to their original live owner within the creating process; reconstruction in
-another process is refused.
+exactly once. Pending values and the last step recorded by the same writer must
+match exactly on retry. Retrying the last step reopened by `resume` or `adopt`
+uses only saved CSV values. Older steps and a second live writer are refused.
+
+Serialized gym adapters resolve to their original live owner within the creating
+process; reconstruction in another process is refused. A forked child cannot
+write through an inherited writer or keep its lock after the parent releases
+ownership.
