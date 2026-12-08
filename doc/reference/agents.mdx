@@ -150,7 +150,8 @@ metadata raise `TrajectoryLoadError` without returning a partial history.
 `missing_ok=True` permits loading an empty history. A header-only history also
 loads as empty without that flag. Partial or corrupt histories still raise.
 Aliases to managed CSVs still read only complete steps and keep their metadata,
-including when the target CSV was renamed.
+including when the target CSV was renamed. Hard links without a matching commit
+marker raise `TrajectoryLoadError`.
 
 ## Writing DSE Trajectories
 
@@ -198,13 +199,15 @@ Retry identical values at the same step to acknowledge an interrupted append
 exactly once. A retry also completes interrupted updates to the history in memory.
 Pending values and the last step recorded by the same writer must
 match exactly on retry. Retrying the last step reopened by `resume` or `adopt`
-compares its integer step and saved CSV values. Older steps and a second live
-writer are refused.
+compares its integer step and saved CSV values. Step zero is accepted only for an
+identical retry of that reopened last step. Older steps and a second live writer
+are refused.
 
 Serialized gym adapters resolve to their original live owner within the creating
 process; reconstruction in another process is refused. A child cannot call
 `append()` on an inherited active writer.
 
-Python `os.fork()` hooks close inherited writer lock descriptors, including while
-a writer starts. Forks bypassing these hooks, or initiated by signal handlers
+On import, `Trajectory` installs one set of Python `os.fork()` hooks. These close
+inherited writer lock descriptors, including while a writer starts. Forks
+bypassing these hooks, or initiated by signal handlers
 during writer operations, are unsupported.

@@ -15,6 +15,7 @@
 # limitations under the License.
 
 
+import errno
 import fcntl
 import gc
 import json
@@ -27,7 +28,7 @@ from pathlib import Path
 from cloudai.configurator import Trajectory
 
 
-def child_report(owner, memory, channels, mode, activation_rejected=None):
+def child_report(owner, memory, channels, mode, activation_rejected=None, inherited_descriptor=-1):
     reading, writing, stop_reading, stopping = channels
     os.close(reading)
     os.close(stopping)
@@ -42,6 +43,16 @@ def child_report(owner, memory, channels, mode, activation_rejected=None):
                 rejected = False
             memory.append(step=1, action={}, reward=1.0, observation=[])
             result = {"child_write_rejected": rejected, "child_memory_rows": len(memory)}
+        elif mode == "first-hook":
+            try:
+                os.fstat(inherited_descriptor)
+            except OSError as error:
+                if error.errno != errno.EBADF:
+                    raise
+                closed = True
+            else:
+                closed = False
+            result = {"child_without_append": True, "inherited_descriptor_closed": closed}
         else:
             result = {"child_without_append": True}
             if mode == "activating":
@@ -181,13 +192,80 @@ def activate_owner(owner, memory, channels, mode):
     return child
 
 
+def first_activation_fork_report(root):
+    directory = root / "history"
+    reading, writing = os.pipe()
+    stop_reading, stopping = os.pipe()
+    channels = (reading, writing, stop_reading, stopping)
+    entered = threading.Event()
+    release = threading.Event()
+    forked = threading.Event()
+    owner = []
+    memory = Trajectory(iteration_dir=root / "child-memory")
+    failures = []
+    observed = []
+    opened = os.open
+
+    def pause(path, flags, mode=0o777, *args, **kwargs):
+        descriptor = opened(path, flags, mode, *args, **kwargs)
+        if Path(path) == directory / ".trajectory.lock":
+            observed.append(descriptor)
+            entered.set()
+            if not release.wait(6):
+                raise TimeoutError("first descriptor was not released")
+        return descriptor
+
+    def activate():
+        try:
+            writer = Trajectory(iteration_dir=directory)
+            writer.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
+            owner.append(writer)
+        except Exception as error:
+            failures.append(repr(error))
+
+    thread = threading.Thread(target=activate)
+
+    def before():
+        thread.start()
+        if not entered.wait(5):
+            raise TimeoutError("first activation did not acquire its descriptor")
+
+    def unblock():
+        forked.wait(2)
+        release.set()
+
+    os.register_at_fork(before=before, after_in_parent=forked.set)
+    releaser = threading.Thread(target=unblock)
+    releaser.start()
+    os.open = pause
+    try:
+        child = os.fork()
+        if child == 0:
+            os.open = opened
+            child_report(owner, memory, channels, "first-hook", inherited_descriptor=observed[0])
+            return
+        release.set()
+        releaser.join(6)
+        thread.join(6)
+        assert not thread.is_alive() and not failures, failures
+        parent_report(owner, memory, channels, child, directory, "first-hook")
+    finally:
+        os.open = opened
+        release.set()
+
+
 def main():
     directory = Path(sys.argv[1]) / "history"
     mode = sys.argv[2] if len(sys.argv) > 2 else "active"
     if mode == "cross-gate":
         cross_gate_report(directory.parent)
         return
-    channels = (*os.pipe(), *os.pipe())
+    if mode == "first-hook":
+        first_activation_fork_report(directory.parent)
+        return
+    reading, writing = os.pipe()
+    stop_reading, stopping = os.pipe()
+    channels = (reading, writing, stop_reading, stopping)
     owner = [Trajectory(iteration_dir=directory)]
     memory = Trajectory(iteration_dir=directory / "child-memory")
     if mode == "before-fork-gc":

@@ -32,13 +32,12 @@ import threading
 import uuid
 import weakref
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from cloudai.util.lazy_imports import lazy
 
@@ -140,23 +139,13 @@ class TrajectoryRecord(Mapping[str, Any]):  # noqa: D101
         return deepcopy(self._numeric_values[cache_key])
 
 
-def _close_writer_descriptor(descriptors: list[int], gate: threading.RLock, owner_pid: int) -> None:
-    if owner_pid == os.getpid():
-        with gate:
-            if descriptors:
-                os.close(descriptors.pop())
-    elif descriptors:
-        os.close(descriptors.pop())
-
-
-def _close_inherited_writer(
-    finalizer: weakref.finalize, descriptors: list[int], gate: threading.RLock, owner_pid: int
-) -> None:
-    try:
-        _close_writer_descriptor(descriptors, gate, owner_pid)
-        finalizer()
-    finally:
-        gate.release()
+def _close_writer_descriptor(handle: io.FileIO, owner_pid: int) -> None:
+    gate = Trajectory._writer_descriptor_lock if owner_pid == os.getpid() else nullcontext()
+    with gate:
+        try:
+            handle.close()
+        finally:
+            Trajectory._writer_descriptors.discard(handle)
 
 
 class Trajectory:
@@ -168,6 +157,7 @@ class Trajectory:
     _core_domains = frozenset(_core_fields)
     _csv_read_lock = threading.Lock()
     _writer_descriptor_lock = threading.RLock()
+    _writer_descriptors: ClassVar[set[io.FileIO]] = set()
 
     def __init__(
         self,
@@ -185,25 +175,47 @@ class Trajectory:
         if mode != "create":
             self._activate_writer(mode)
 
+    @classmethod
+    def _close_inherited_writers(cls) -> None:
+        failure = None
+        try:
+            while cls._writer_descriptors:
+                handle = cls._writer_descriptors.pop()
+                try:
+                    handle.close()
+                except OSError as error:
+                    failure = error
+            if failure is not None:
+                raise failure
+        finally:
+            cls._writer_descriptor_lock.release()
+
     def _activate_writer(self, mode: Literal["create", "resume", "adopt"]) -> None:
         _ensure_durable_directory(self._iteration_dir)
-        descriptors: list[int] = []
-        gate = self._writer_descriptor_lock
         owner_pid = os.getpid()
-        finalizer = weakref.finalize(self, _close_writer_descriptor, descriptors, gate, owner_pid)
-        os.register_at_fork(
-            before=gate.acquire,
-            after_in_parent=gate.release,
-            after_in_child=partial(_close_inherited_writer, finalizer, descriptors, gate, owner_pid),
-        )
-        try:
-            with gate:
-                descriptor = os.open(self._iteration_dir / ".trajectory.lock", os.O_CREAT | os.O_RDWR, 0o600)
-                descriptors.append(descriptor)
+        with self._writer_descriptor_lock:
+            handle = io.FileIO(
+                self._iteration_dir / ".trajectory.lock",
+                "r+",
+                opener=lambda path, flags: os.open(path, flags | os.O_CREAT, 0o600),
+            )
+            finalizer = None
+            try:
+                self._writer_descriptors.add(handle)
+                finalizer = weakref.finalize(self, _close_writer_descriptor, handle, owner_pid)
                 self._writer_finalizer = finalizer
                 self._writer_pid = owner_pid
+            except BaseException:
+                if finalizer is None:
+                    _close_writer_descriptor(handle, owner_pid)
+                else:
+                    finalizer()
+                self._writer_finalizer = None
+                self._writer_pid = None
+                raise
+        try:
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as error:
                 if error.errno in (errno.EACCES, errno.EAGAIN):
                     raise RuntimeError(f"trajectory history already has a writer: {self._iteration_dir}") from error
@@ -230,11 +242,7 @@ class Trajectory:
         include_inline_metadata: bool = True,
     ) -> Trajectory:
         source = Path(source)
-        path, _, artifact_present, targets = cls._locate_artifacts(source)
-        locally_owned = path.name == cls.file_name or (
-            artifact_present[path] and _canonical_commit_applies(path, path.parent / cls.file_name)
-        )
-        owners = ((path,) if locally_owned else ()) + targets
+        path, _, artifact_present, owners = cls._locate_artifacts(source)
         for owner in owners:
             marker = _read_commit(owner.parent)
             if marker is not None:
@@ -246,12 +254,20 @@ class Trajectory:
             loaded = cls._load_snapshot(path, None, missing_ok, include_inline_metadata)
         except TrajectoryLoadError as error:
             failure = error
+        path, _, artifact_present, owners = cls._locate_artifacts(source)
         for owner in owners:
             marker = _read_commit(owner.parent)
             if marker is not None:
                 return cls._load_snapshot(owner, marker, missing_ok, include_inline_metadata)
         if failure is not None:
             raise failure
+        if artifact_present[path]:
+            try:
+                links = path.stat().st_nlink
+            except OSError as error:
+                raise TrajectoryLoadError(path, f"cannot inspect artifact identity: {error}") from error
+            if links > 1:
+                raise TrajectoryLoadError(path, "multiply linked trajectory has no applicable commit owner")
         return cast(Trajectory, loaded)
 
     @classmethod
@@ -291,7 +307,11 @@ class Trajectory:
                 raise TrajectoryLoadError(candidate, f"cannot inspect artifact: {error}") from error
             else:
                 artifact_present[candidate] = True
-        return path, sidecar, artifact_present, tuple(targets)
+        locally_owned = path.name == cls.file_name or (
+            artifact_present[path] and _canonical_commit_applies(path, path.parent / cls.file_name)
+        )
+        owners = ((path,) if locally_owned else ()) + tuple(targets)
+        return path, sidecar, artifact_present, owners
 
     @classmethod
     def _read_metadata(
@@ -441,8 +461,7 @@ class Trajectory:
     @property
     def dataframe(self) -> pd.DataFrame:
         """Return a copy of the trajectory DataFrame for analysis."""
-        self._materialize()
-        return _copy_dataframe(self._dataframe)
+        return _copy_dataframe(self._materialize())
 
     @property
     def output_path(self) -> Path:
@@ -552,15 +571,20 @@ class Trajectory:
         logging.debug("Found matching trajectory row at step %s for %s.", record["step"], values)
         return _copy_series(lazy.pd.Series(record, dtype=object))
 
-    def _materialize(self) -> None:
+    def _materialize(self) -> pd.DataFrame:
         """Rebuild the DataFrame from the row buffer, once, when a caller asks for it."""
-        if not self._frame_dirty:
-            return
-        # dtype=object at construction, not astype afterwards: pandas infers a column dtype
-        # first, so a column holding both 1 and 2.5 would widen the int to 1.0 before the
-        # cast froze it.
-        self._dataframe = lazy.pd.DataFrame(self._rows, dtype=object)
-        self._frame_dirty = False
+        cached = self._dataframe
+        if not self._frame_dirty and len(cached) == len(self._rows):
+            return cached
+        rows = tuple(self._rows)
+        try:
+            frame = lazy.pd.DataFrame(rows, dtype=object)
+        except BaseException:
+            self._frame_dirty = True
+            raise
+        self._dataframe = frame
+        self._frame_dirty = len(rows) != len(self._rows)
+        return frame
 
     def _validate_dataframe(self) -> None:
         if not self._dataframe.columns.is_unique:
@@ -698,7 +722,16 @@ class Trajectory:
     def _prepare_record(
         self, step: int, action: object, reward: object, observation: object, values: dict[str, object]
     ) -> tuple[dict[str, Any], TrajectoryRecord, dict[str, object], dict[str, object]]:
-        self._validate_step(step)
+        if not (
+            type(step) is int
+            and step == 0
+            and self._writer_mode in ("resume", "adopt")
+            and self._writer_finalizer is not None
+            and self._publication is not None
+            and self._publication["last_step"] == 0
+            and self._last_append is None
+        ):
+            self._validate_step(step)
         record: dict[str, Any] = {"step": step}
         for domain, value in {"action": action, "reward": reward, "observation": observation, **values}.items():
             flattened = _flatten_value(domain, value)
@@ -913,9 +946,9 @@ class Trajectory:
             self._headers = pending["headers"]
             if len(self._records) == position:
                 self._records.append(pending["snapshot"])
-            self._frame_dirty = True
             if len(self._rows) == position:
                 self._rows.append(record)
+            self._frame_dirty = True
             for fields, index in self._find_index.items():
                 if all(field in record for field in fields):
                     positions = index.setdefault(tuple(_hashable_key(record[field]) for field in fields), [])
@@ -1477,6 +1510,8 @@ def _canonical_commit_applies(path: Path, canonical: Path) -> bool:
     except FileNotFoundError:
         return False
     except OSError as error:
+        if error.errno == errno.ELOOP and _read_commit(canonical.parent) is None:
+            return False
         raise TrajectoryLoadError(path, f"cannot determine commit ownership against {canonical}: {error}") from error
     return os.path.samestat(selected_state, canonical_state)
 
@@ -1495,3 +1530,10 @@ def _retry_payload_matches(left: Any, right: Any) -> bool:
             and all(_retry_payload_matches(a, b) for a, b in zip(left.flat, right.flat, strict=True))
         )
     return _csv_cell(left) == _csv_cell(right)
+
+
+os.register_at_fork(
+    before=Trajectory._writer_descriptor_lock.acquire,
+    after_in_parent=Trajectory._writer_descriptor_lock.release,
+    after_in_child=Trajectory._close_inherited_writers,
+)
