@@ -129,15 +129,15 @@ class MetadataCUDA(BaseModel):
 class MetadataNetwork(BaseModel):
     """Represents the network metadata."""
 
-    nics: str
+    nics: str = "null"
     nic_count: int = 0
     nic_inventory: str = "null"
     hca_firmware_versions: str = "null"
-    switch_type: str
-    network_name: str
-    mofed_version: str
+    switch_type: str = "null"
+    network_name: str = "null"
+    mofed_version: str = "null"
     doca_host_version: str = "null"
-    libfabric_version: str
+    libfabric_version: str = "null"
 
 
 class MetadataNCCL(BaseModel):
@@ -162,9 +162,9 @@ class SlurmSystemMetadata(BaseModel):
     """Represents the Slurm system metadata."""
 
     user: str
-    system: MetadataSystem
-    mpi: MetadataMPI
-    cuda: MetadataCUDA
+    system: MetadataSystem | None = None
+    mpi: MetadataMPI | None = None
+    cuda: MetadataCUDA | None = None
     network: MetadataNetwork
-    nccl: MetadataNCCL
+    nccl: MetadataNCCL | None = None
     slurm: MetadataSlurm
