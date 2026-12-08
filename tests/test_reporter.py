@@ -107,6 +107,23 @@ def test_create_tarball_preserves_full_name(tmp_path: Path, slurm_system: SlurmS
         assert f"{results_dir.name}/dummy.txt" in tar.getnames()
 
 
+def test_create_tarball_failure_leaves_no_tarball(
+    tmp_path: Path, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tarfile.TarFile, "add", fail)
+    with pytest.raises(OSError, match="disk full"):
+        reporter.create_tarball(results_dir)
+
+    assert not (tmp_path / "results.tgz").exists()
+
+
 @pytest.mark.parametrize(
     "system",
     [
