@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import logging
+import shutil
 from abc import abstractmethod
 from datetime import datetime
 from importlib.metadata import version
@@ -23,7 +24,7 @@ from typing import Any, Dict, List, Optional, cast, final
 
 import toml
 
-from cloudai.core import CommandGenStrategy, Registry, System, TestRun, TestScenario
+from cloudai.core import CommandGenStrategy, Registry, System, TelemetrySource, TestRun, TestScenario
 from cloudai.models.scenario import TestRunDetails
 
 from .slurm_system import SlurmSystem
@@ -41,6 +42,8 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
     CONTAINER_MOUNT_INSTALL = "/cloudai_install"
     CONTAINER_MOUNT_OUTPUT = "/cloudai_run_results"
     CONTAINER_MOUNT_HF_HOME = "/cloudai_install/huggingface"
+    TELEMETRY_WINDOW_FILE = "window.toml"
+    TELEMETRY_DATE_CMD = "date +%Y-%m-%dT%H:%M:%S.%3N%:z"
 
     def __init__(self, system: System, test_run: TestRun) -> None:
         """
@@ -364,6 +367,62 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         )
         return "\n".join([runtime_command, host_command]) if runtime else host_command
 
+    def _live_telemetry_sources(self) -> list[TelemetrySource]:
+        """Return enabled telemetry sources that sample on the job nodes while the workload runs."""
+        sources: list[TelemetrySource] = []
+        for name, config in self.test_run.telemetry.items():
+            if not config.enable:
+                continue
+            source = Registry().telemetry_sources[config.type or name](name, config, self.test_run.output_path)
+            if source.node_command():
+                sources.append(source)
+        return sources
+
+    def _telemetry_start_cmd(self, sources: list[TelemetrySource]) -> str:
+        """Start one background sampler step per source and record the start of the workload window."""
+        telemetry_path = self.test_run.output_path.absolute() / "telemetry"
+        shutil.rmtree(telemetry_path, ignore_errors=True)  # never read counters left by an earlier run
+
+        num_nodes, _ = self.get_cached_nodes_spec()
+        srun_prefix = ["srun", "--export=ALL", "--mpi=none", "--overlap"]
+        if not self.nodelist_in_use:
+            srun_prefix.append(f"-N{num_nodes}")
+        if self.system.extra_srun_args:
+            srun_prefix.append(self.system.extra_srun_args)
+        if self.test_run.extra_srun_args:
+            srun_prefix.append(self.test_run.extra_srun_args)
+        srun_prefix.extend([f"--ntasks={num_nodes}", "--ntasks-per-node=1"])
+
+        lines = ["CLOUDAI_TELEMETRY_PIDS=()"]
+        for source in sources:
+            output_dir = source.output_dir.absolute()
+            output_dir.mkdir(parents=True, exist_ok=True)
+            sampler = " ".join(
+                [
+                    *srun_prefix,
+                    f"--output={output_dir / 'node-%N.csv'}",
+                    f"--error={output_dir / 'node-%N.err'}",
+                    str(source.node_command()),
+                ]
+            )
+            # srun reports the cancelled sampler step on its own stderr; keep that out of the job's stderr.
+            lines.extend([f"{sampler} 2>>{output_dir / 'srun.err'} &", "CLOUDAI_TELEMETRY_PIDS+=($!)"])
+        lines.append(f'echo "start = $({self.TELEMETRY_DATE_CMD})" > {telemetry_path / self.TELEMETRY_WINDOW_FILE}')
+        return "\n".join(lines)
+
+    def _telemetry_stop_cmd(self) -> str:
+        """Record the end of the workload window, stop the samplers and keep the workload's exit code."""
+        window_path = self.test_run.output_path.absolute() / "telemetry" / self.TELEMETRY_WINDOW_FILE
+        return "\n".join(
+            [
+                "CLOUDAI_WORKLOAD_RC=$?",
+                f'echo "end = $({self.TELEMETRY_DATE_CMD})" >> {window_path}',
+                'kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+                'wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+                "exit $CLOUDAI_WORKLOAD_RC",
+            ]
+        )
+
     def _enable_vboost_cmd(self) -> str:
         num_nodes, _ = self.system.get_nodes_by_spec(self.test_run.nnodes, self.test_run.nodes)
         return " ".join(
@@ -403,7 +462,14 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         batch_script_content.extend([self._ranks_mapping_cmd(), ""])
         batch_script_content.extend([self._metadata_cmd(), ""])
 
+        telemetry_sources = self._live_telemetry_sources()
+        if telemetry_sources:
+            batch_script_content.extend([self._telemetry_start_cmd(telemetry_sources), ""])
+
         batch_script_content.append(srun_command)
+
+        if telemetry_sources:
+            batch_script_content.extend(["", self._telemetry_stop_cmd()])
 
         batch_script_path = self.test_run.output_path / "cloudai_sbatch_script.sh"
         with batch_script_path.open("w") as batch_file:

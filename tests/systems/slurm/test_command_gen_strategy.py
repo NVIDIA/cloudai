@@ -22,6 +22,7 @@ import pytest
 
 from cloudai.core import GitRepo, TestRun, TestScenario
 from cloudai.systems.slurm import SlurmCommandGenStrategy, SlurmSystem
+from cloudai.telemetry import NvidiaSmiTelemetryConfig
 from cloudai.workloads.nccl_test import NCCLCmdArgs, NCCLTestDefinition
 
 
@@ -449,3 +450,70 @@ def test_nodelist_over_num_nodes(slurm_system: SlurmSystem, testrun_fixture: Tes
 
     cmd = strategy.gen_srun_prefix(with_num_nodes=True)
     assert " -N" not in " ".join(cmd)
+
+
+def write_sbatch(strategy: SlurmCommandGenStrategy) -> list[str]:
+    strategy._write_sbatch_script("srun workload")
+    return (strategy.test_run.output_path / "cloudai_sbatch_script.sh").read_text().splitlines()
+
+
+@pytest.mark.parametrize("telemetry", [{}, {"nvidia_smi": NvidiaSmiTelemetryConfig(counters=["power.draw"])}])
+def test_sbatch_is_unchanged_without_enabled_telemetry(strategy_fixture: SlurmCommandGenStrategy, telemetry: dict):
+    baseline = write_sbatch(strategy_fixture)
+    strategy_fixture.test_run.telemetry = telemetry
+
+    assert write_sbatch(strategy_fixture) == baseline
+    assert baseline[-1] == "srun workload"
+    assert not (strategy_fixture.test_run.output_path / "telemetry").exists()
+
+
+def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
+    tr = strategy_fixture.test_run
+    tr.telemetry = {
+        "nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, interval_ms=500, counters=["power.draw"]),
+        "gpus": NvidiaSmiTelemetryConfig(type="nvidia_smi", enable=True, counters=["utilization.gpu"]),
+    }
+    telemetry = tr.output_path.absolute() / "telemetry"
+    (telemetry / "nvidia_smi").mkdir(parents=True)
+    (telemetry / "nvidia_smi" / "node-stale.csv").write_text("left by an earlier run")
+
+    lines = write_sbatch(strategy_fixture)
+
+    date = "$(date +%Y-%m-%dT%H:%M:%S.%3N%:z)"
+    srun = "srun --export=ALL --mpi=none --overlap -N2 --ntasks=2 --ntasks-per-node=1"
+    start = lines.index("CLOUDAI_TELEMETRY_PIDS=()")
+    assert lines[start - 1] == ""
+    assert "slurm-metadata.sh" in lines[start - 2]
+    assert lines[start:] == [
+        "CLOUDAI_TELEMETRY_PIDS=()",
+        f"{srun} --output={telemetry}/nvidia_smi/node-%N.csv --error={telemetry}/nvidia_smi/node-%N.err "
+        "nvidia-smi --query-gpu=timestamp,index,uuid,power.draw --format=csv -lms 500 "
+        f"2>>{telemetry}/nvidia_smi/srun.err &",
+        "CLOUDAI_TELEMETRY_PIDS+=($!)",
+        f"{srun} --output={telemetry}/gpus/node-%N.csv --error={telemetry}/gpus/node-%N.err "
+        "nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu --format=csv -lms 1000 "
+        f"2>>{telemetry}/gpus/srun.err &",
+        "CLOUDAI_TELEMETRY_PIDS+=($!)",
+        f'echo "start = {date}" > {telemetry}/window.toml',
+        "",
+        "srun workload",
+        "",
+        "CLOUDAI_WORKLOAD_RC=$?",
+        f'echo "end = {date}" >> {telemetry}/window.toml',
+        'kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+        'wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+        "exit $CLOUDAI_WORKLOAD_RC",
+    ]
+    assert (telemetry / "gpus").is_dir()
+    assert not (telemetry / "nvidia_smi" / "node-stale.csv").exists()
+
+
+def test_telemetry_sampler_follows_nodelist_and_extra_srun_args(slurm_system: SlurmSystem, testrun_fixture: TestRun):
+    testrun_fixture.nodes = ["node1", "node2"]
+    testrun_fixture.extra_srun_args = "--extra"
+    testrun_fixture.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
+
+    lines = write_sbatch(MySlurmCommandGenStrategy(slurm_system, testrun_fixture))
+
+    sampler = next(line for line in lines if "nvidia-smi --query-gpu" in line)
+    assert sampler.startswith("srun --export=ALL --mpi=none --overlap --extra --ntasks=2 --ntasks-per-node=1 ")

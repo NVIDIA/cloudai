@@ -497,7 +497,7 @@ def verify_test_configs(test_tomls: List[Path]) -> int:
 def verify_test_scenarios(
     scenario_tomls: List[Path], test_tomls: list[Path], hook_tomls: List[Path], hook_test_tomls: list[Path]
 ) -> int:
-    system = Mock(spec=System, sol={})
+    system = Mock(spec=System, sol={}, telemetry={})
     nfailed = 0
     test_mapping: dict[str, TestDefinition] = {}
     test_parse_failures: dict[Path, TestConfigFailure] = {}

@@ -38,6 +38,7 @@ from .core import (
     format_validation_error,
 )
 from .models.scenario import TestRunModel, TestScenarioModel
+from .models.telemetry import TelemetryConfig
 from .models.workload import TestDefinition
 from .test_parser import TestParser, load_test_toml_file
 from .toml_utils import format_toml_decode_error
@@ -165,7 +166,7 @@ class TestScenarioParser:
             )
 
         test_runs_by_id: dict[str, TestRun] = {
-            trm.id: self._create_test_run(trm, normalized_weight, pre_test, post_test, ts_model.sol)
+            trm.id: self._create_test_run(trm, normalized_weight, pre_test, post_test, ts_model.sol, ts_model.telemetry)
             for trm in ts_model.tests
         }
 
@@ -190,6 +191,7 @@ class TestScenarioParser:
         pre_test: Optional[TestScenario] = None,
         post_test: Optional[TestScenario] = None,
         scenario_sol: cloudai.metrics.MetricSOLConfig | None = None,
+        scenario_telemetry: dict[str, TelemetryConfig] | None = None,
     ) -> TestRun:
         """
         Create a section-specific Test object by copying from the test mapping.
@@ -200,6 +202,7 @@ class TestScenarioParser:
             pre_test (Optional[TestScenario]): TestScenario object representing the pre-test sequence.
             post_test (Optional[TestScenario]): TestScenario object representing the post-test sequence.
             scenario_sol: Scenario-level metric SOL configuration.
+            scenario_telemetry: Scenario-level telemetry sources, overriding the system's by name.
 
         Returns:
             Test: Copied and updated Test object for the section.
@@ -233,6 +236,7 @@ class TestScenarioParser:
             extra_srun_args=test_info.extra_srun_args,
             exclude_nodes=test_info.exclude_nodes,
             num_nodes_explicit="num_nodes" in test_info.model_fields_set,
+            telemetry={**self.system.telemetry, **(scenario_telemetry or {})},
         )
 
         return tr

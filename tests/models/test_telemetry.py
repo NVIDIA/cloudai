@@ -19,11 +19,12 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from cloudai.core import Registry, TelemetryConfig
+from cloudai.core import Registry, TelemetryConfig, TestScenarioParser
 from cloudai.models.scenario import TestScenarioModel
 from cloudai.models.telemetry import parse_telemetry_spec
 from cloudai.systems.slurm import SlurmSystem
 from cloudai.telemetry import NvidiaSmiTelemetryConfig, NvidiaSmiTelemetrySource
+from cloudai.workloads.nccl_test import NCCLCmdArgs, NCCLTestDefinition
 
 NVIDIA_SMI = {"enable": True, "interval_ms": 500, "counters": ["power.draw"]}
 SCENARIO = {"name": "s", "Tests": [{"id": "1", "test_name": "t"}]}
@@ -157,3 +158,33 @@ def test_scenario_model_parses_telemetry() -> None:
     model = TestScenarioModel.model_validate({**SCENARIO, "telemetry": {"nvidia_smi": NVIDIA_SMI}})
     assert isinstance(model.telemetry["nvidia_smi"], NvidiaSmiTelemetryConfig)
     assert TestScenarioModel.model_validate(SCENARIO).telemetry == {}
+
+
+def test_test_run_telemetry_is_system_overridden_by_scenario(slurm_system: SlurmSystem) -> None:
+    tdef = NCCLTestDefinition(
+        name="t", description="d", test_template_name="NcclTest", cmd_args=NCCLCmdArgs(docker_image_url="fake://url")
+    )
+    slurm_system.telemetry = parse_telemetry_spec(
+        {"nvidia_smi": NVIDIA_SMI, "gpus": {"type": "nvidia_smi", "counters": ["memory.used"]}}
+    )
+    parser = TestScenarioParser(Path(""), slurm_system, {"t": tdef}, {})
+
+    tr = parser._parse_data({**SCENARIO, "telemetry": {"nvidia_smi": {"counters": ["fan.speed"]}}}).test_runs[0]
+
+    assert tr.telemetry == {
+        "nvidia_smi": NvidiaSmiTelemetryConfig(type="nvidia_smi", counters=["fan.speed"]),
+        "gpus": NvidiaSmiTelemetryConfig(type="nvidia_smi", counters=["memory.used"]),
+    }
+    assert parser._parse_data(SCENARIO).test_runs[0].telemetry == slurm_system.telemetry
+
+
+def test_scenario_switches_off_a_system_source(slurm_system: SlurmSystem) -> None:
+    tdef = NCCLTestDefinition(
+        name="t", description="d", test_template_name="NcclTest", cmd_args=NCCLCmdArgs(docker_image_url="fake://url")
+    )
+    slurm_system.telemetry = parse_telemetry_spec({"nvidia_smi": NVIDIA_SMI})
+    parser = TestScenarioParser(Path(""), slurm_system, {"t": tdef}, {})
+
+    tr = parser._parse_data({**SCENARIO, "telemetry": {"nvidia_smi": {"enable": False}}}).test_runs[0]
+
+    assert tr.telemetry["nvidia_smi"].enable is False
