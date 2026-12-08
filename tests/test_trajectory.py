@@ -231,7 +231,8 @@ def test_first_row_establishes_fixed_schema(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         resumed.append(step=2, action={"y": 2}, reward=2.0, observation={"metric": 2.0})
     assert {path: path.read_bytes() for path in paths} == committed
-    assert resumed.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])["action.x"] == 1
+    retried_row = resumed.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
+    assert retried_row["action.x"] == 1
     resumed.append(step=2, action={"x": 2}, reward=2.0, observation={"renamed": 2.0})
     assert [record["action"] for record in resumed.records()] == [{"x": 1}, {"x": 2}]
     heterogeneous = tmp_path / "heterogeneous"
@@ -2515,6 +2516,7 @@ def test_overlapping_append_refuses_without_blocking_other_serial_writers(
             release.set()
         owner.result(timeout=10)
     assert [record.step for record in Trajectory.load(tmp_path / "history").records()] == [1, 2]
-    assert writer.append(step=2, action={"x": 2}, reward=2.0, observation=[])["step"] == 2
+    retried_row = writer.append(step=2, action={"x": 2}, reward=2.0, observation=[])
+    assert retried_row["step"] == 2
     writer.append(step=3, action={"x": 3}, reward=3.0, observation=[])
     assert [record.step for record in Trajectory.load(tmp_path / "history").records()] == [1, 2, 3]
