@@ -33,12 +33,7 @@ from .util.utils import get_current_username
 
 @dataclass(frozen=True)
 class S3UploadRequest:
-    """
-    Resolved destination for one S3 upload.
-
-    The prefix includes the system, experiment owner, and results directory.
-    These labels do not establish caller identity.
-    """
+    """Resolved destination for one S3 upload."""
 
     bucket: str
     key_prefix: str
@@ -83,17 +78,7 @@ class S3UploadReporter(Reporter):
     """Uploads the scenario results directory to object storage."""
 
     def prepare_upload(self, request: S3UploadRequest) -> Optional[PreparedS3Upload]:
-        """
-        Prepare a store and destination before the first S3 request.
-
-        Override to authorize the destination or supply a preconfigured client.
-        Return ``None`` to skip; exceptions reach the report error handler without
-        falling back to default credentials. Extensions own credential renewal.
-        The returned store is used as is, with no further requests before the upload.
-
-        The default uses boto3's standard credential chain and skips an unset or
-        missing bucket.
-        """
+        """Return the store and key prefix for the upload, or None to skip it."""
         if not request.bucket:
             logging.warning(
                 "S3 upload is enabled but no bucket is configured. "
@@ -164,9 +149,6 @@ class S3UploadReporter(Reporter):
         TarballReporter only produces a tarball when a test run failed, so we cannot
         assume one is already present. A leftover tarball from an earlier run may predate
         regenerated reports, so it is reused only if nothing in the directory is newer.
-
-        Returns:
-            Whether the tarball was uploaded.
         """
         tarball_path = Path(str(self.results_root) + ".tgz")
         try:
