@@ -144,8 +144,9 @@ class BaseRunner(ABC):
         while self.jobs:
             self.check_start_post_init_dependencies()
             self.monitor_jobs()
-            logging.debug(f"sleeping for {self.monitor_interval} seconds")
-            time.sleep(self.monitor_interval)
+            if self.jobs:
+                logging.debug(f"sleeping for {self.monitor_interval} seconds")
+                time.sleep(self.monitor_interval)
 
     def submit_test(self, tr: TestRun):
         """

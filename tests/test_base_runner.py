@@ -17,7 +17,7 @@
 from copy import deepcopy
 from pathlib import Path
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import pytest
 from pydantic import ConfigDict
@@ -103,6 +103,29 @@ def test_username_lookup_failure_does_not_block_initialization(
     assert stored.status == "running"
     assert stored.tests
     assert "Cannot determine the current username" in caplog.text
+
+
+@pytest.mark.parametrize("polls_until_complete", [1, 2, 3])
+def test_run_sleeps_only_while_jobs_remain(runner: MyRunner, polls_until_complete: int) -> None:
+    runner.monitor_interval = 60
+    polls = 0
+
+    def monitor_jobs() -> None:
+        nonlocal polls
+        polls += 1
+        if polls == polls_until_complete:
+            runner.jobs.clear()
+
+    with (
+        patch.object(runner, "check_start_post_init_dependencies"),
+        patch.object(runner, "monitor_jobs", side_effect=monitor_jobs),
+        patch("cloudai._core.base_runner.time.sleep") as sleep,
+    ):
+        runner.run()
+
+    assert polls == polls_until_complete
+    assert not runner.jobs
+    assert sleep.call_args_list == [call(runner.monitor_interval)] * (polls_until_complete - 1)
 
 
 class TestGetJobStatus:
