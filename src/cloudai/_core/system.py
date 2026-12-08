@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 import cloudai.metrics
 from cloudai.models.report import ReportConfig
+from cloudai.models.telemetry import TelemetryConfig, parse_telemetry_spec
 
 from .installables import Installable
 
@@ -45,6 +46,7 @@ class System(ABC, BaseModel):
     monitor_interval: float = 1.0
     sol: cloudai.metrics.MetricSOLConfig = Field(default_factory=dict)
     reports: dict[str, ReportConfig] | None = None
+    telemetry: dict[str, TelemetryConfig] = Field(default_factory=dict)
 
     @field_validator("reports", mode="before")
     @classmethod
@@ -52,6 +54,11 @@ class System(ABC, BaseModel):
         from cloudai.models.scenario import parse_reports_spec
 
         return parse_reports_spec(value)
+
+    @field_validator("telemetry", mode="before")
+    @classmethod
+    def parse_telemetry(cls, value: dict[str, Any] | None) -> dict[str, TelemetryConfig]:
+        return parse_telemetry_spec(value)
 
     @field_validator("install_path")
     @classmethod

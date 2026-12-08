@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+
+class TelemetryConfig(BaseModel):
+    """Configuration shared by all telemetry sources."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: str | None = None
+    enable: bool = False
+    interval_ms: int = Field(default=1000, gt=0)
+    counters: list[str] = Field(min_length=1)
+    """Counters to collect, named as the source names them. Each source validates its own names."""
+
+
+def parse_telemetry_spec(value: dict[str, Any] | None) -> dict[str, TelemetryConfig]:
+    """
+    Parse ``[telemetry.<name>]`` tables into the config models of their sources.
+
+    The source is selected by the ``type`` field and defaults to the table name.
+    """
+    from cloudai.core import Registry
+
+    if value is None:
+        return {}
+
+    parsed: dict[str, TelemetryConfig] = {}
+    for name, cfg in value.items():
+        if isinstance(cfg, TelemetryConfig):
+            parsed[name] = cfg
+            continue
+
+        source_type = cfg.get("type") or name
+        config_cls = Registry().telemetry_configs.get(source_type)
+        if not config_cls:
+            raise ValueError(
+                f"Telemetry source '{source_type}' (table '{name}') not found in the registry. "
+                f"Available sources: {', '.join(Registry().telemetry_configs.keys())}"
+            )
+        try:
+            parsed[name] = config_cls.model_validate({**cfg, "type": source_type})
+        except ValidationError as e:
+            raise ValueError(f"Error validating telemetry configuration '{name}' as {config_cls.__name__}: {e}") from e
+    return parsed

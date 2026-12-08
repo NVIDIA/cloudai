@@ -1,0 +1,2 @@
+timestamp, index, uuid, power.draw [W], utilization.gpu [%], memory.used [MiB], temperature.gpu
+2026/12/08 19:46:17.500, 0, GPU-00000000-0000-0000-0000-000000000002, 100.00 W, 50 %, 512 MiB, 40

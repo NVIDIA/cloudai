@@ -25,6 +25,7 @@ from typing_extensions import Self
 import cloudai.metrics
 from cloudai.core import CmdArgs, GitRepo, NsysConfiguration, Registry, Reporter, TestRun
 from cloudai.models.report import ReportConfig
+from cloudai.models.telemetry import TelemetryConfig, parse_telemetry_spec
 from cloudai.models.workload import TestDefinition
 
 
@@ -215,6 +216,7 @@ class TestScenarioModel(BaseModel):
     pre_test: Optional[str] = None
     post_test: Optional[str] = None
     reports: dict[str, ReportConfig] = Field(default_factory=dict)
+    telemetry: dict[str, TelemetryConfig] = Field(default_factory=dict)
 
     @field_validator("sol", mode="before")
     @classmethod
@@ -257,6 +259,11 @@ class TestScenarioModel(BaseModel):
     @classmethod
     def parse_reports(cls, value: dict[str, Any] | None) -> dict[str, ReportConfig] | None:
         return parse_reports_spec(value)
+
+    @field_validator("telemetry", mode="before")
+    @classmethod
+    def parse_telemetry(cls, value: dict[str, Any] | None) -> dict[str, TelemetryConfig]:
+        return parse_telemetry_spec(value)
 
 
 class TestRunDetails(BaseModel):

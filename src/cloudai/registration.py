@@ -57,6 +57,7 @@ def register_all():
     from cloudai.systems.runai import RunAIRunner, RunAISystem
     from cloudai.systems.slurm import SlurmInstaller, SlurmRunner, SlurmSystem
     from cloudai.systems.standalone import StandaloneInstaller, StandaloneRunner, StandaloneSystem
+    from cloudai.telemetry import NvidiaSmiTelemetryConfig, NvidiaSmiTelemetrySource
     from cloudai.workloads.ai_dynamo import (
         AIDynamoComparisonReport,
         AIDynamoKubernetesJsonGenStrategy,
@@ -343,6 +344,8 @@ def register_all():
     Registry().add_report(SglangTestDefinition, SGLangBenchReportGenerationStrategy)
     Registry().add_report(VllmTestDefinition, VLLMBenchReportGenerationStrategy)
     Registry().add_report(SRTSlurmTestDefinition, SRTSlurmReportGenerationStrategy)
+
+    Registry().add_telemetry_source("nvidia_smi", NvidiaSmiTelemetrySource, NvidiaSmiTelemetryConfig)
 
     Registry().add_scenario_report("per_test", PerTestReporter, ReportConfig(enable=True))
     Registry().add_scenario_report("training", TrainingReporter, ReportConfig(enable=True))

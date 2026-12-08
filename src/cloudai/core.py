@@ -50,6 +50,7 @@ from ._core.registry import Registry
 from ._core.report_generation_strategy import ReportGenerationStrategy
 from ._core.runner import Runner
 from ._core.system import System
+from ._core.telemetry_source import TelemetrySample, TelemetrySource
 from ._core.test_scenario import (
     METRIC_ERROR,
     ConfigPaths,
@@ -70,6 +71,7 @@ from .configurator.env_params import (
 )
 from .configurator.grid_search import GridSearchAgent
 from .configurator.gymnasium_adapter import GymnasiumAdapter
+from .models.telemetry import TelemetryConfig
 from .models.workload import CmdArgs, NsysConfiguration, PredictorConfig, TestDefinition
 from .parser import Parser
 from .reporter import JUnitReporter, PerTestReporter, StatusReporter, TarballReporter
@@ -135,6 +137,9 @@ __all__ = [
     "System",
     "SystemConfigParsingError",
     "TarballReporter",
+    "TelemetryConfig",
+    "TelemetrySample",
+    "TelemetrySource",
     "TestConfigParsingError",
     "TestDefinition",
     "TestDependency",
