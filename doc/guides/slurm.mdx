@@ -234,7 +234,9 @@ For workloads without a container, both collections run on the host.
 | Identity | User, Slurm cluster, job ID, node list, and task counts from the collection environment. |
 
 Metadata is stored in the test execution directory. With `--single-sbatch`, it is collected
-once at the scenario root, using the first test's resolved environment and image.
+once at the scenario root, using the first test's resolved collector settings and image.
+Collection inherits the submission environment because it runs before the test's
+environment variables are exported.
 
 Runtime collection is enabled by default. To skip its separate container launch and reduce
 overhead for short benchmarks, add this to the system TOML:
