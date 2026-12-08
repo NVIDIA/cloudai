@@ -188,6 +188,11 @@ Each append writes the step to both CSVs, then marks it complete in
 resume discards unfinished writes. `metadata.csv` is created even when it
 contains only steps.
 
+Before adoption, stop and upgrade or retire all jobs that do not use the commit
+marker. Such writers ignore the lock and can append rows that recovery discards.
+They must never reopen a converted history; use a fresh output directory when
+rolling back to one of those versions.
+
 Replacements retain permission bits and, when supported, existing POSIX access ACLs. New files use
 normal filesystem ownership and ACL inheritance; adoption limits their permission
 bits to those of the existing CSVs.
@@ -200,8 +205,8 @@ exactly once. A retry also completes interrupted updates to the history in memor
 Pending values and the last step recorded by the same writer must
 match exactly on retry. Retrying the last step reopened by `resume` or `adopt`
 compares its integer step and saved CSV values. Step zero is accepted only for an
-identical retry of that reopened last step. Older steps and a second live writer
-are refused.
+identical retry of that reopened last step. Older steps and a second writer using
+this protocol are refused.
 
 Serialized gym adapters resolve to their original live owner within the creating
 process; reconstruction in another process is refused. A child cannot call
