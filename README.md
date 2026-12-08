@@ -142,13 +142,12 @@ name = "YOUR_PARTITION"
 CloudAI installs declared workload prerequisites during execution. Cluster container support and required model access must already be configured.
 
 Slurm rank mapping and node metadata collection are enabled by default. To disable
-all three collectors, add the following to the system TOML:
+rank mapping and runtime metadata, add the following to the system TOML:
 
 ```toml
 [global_env_vars]
 ENABLE_RANK_MAPPING = "0"
 ENABLE_RUNTIME_METADATA = "0"
-ENABLE_HOST_METADATA = "0"
 ```
 
 Absent variables default to `"1"` (enabled); an explicitly supplied value must be
@@ -160,8 +159,9 @@ preserving existing configurations' artifacts.
 - Rank mapping records rank-to-node placement.
 - Runtime metadata collects software versions inside the workload container (on
   the host for non-container workloads).
-- Host metadata collects physical-network and system information, including GPU
-  architecture used by DSE cost reporting. It can run without runtime metadata.
+- Host metadata is always collected, including physical-network and system
+  information and the GPU architecture used by DSE cost reporting. It runs even
+  when runtime metadata is disabled.
 
 Report switches do not control these collectors. Slurm job/step accounting is
 unchanged. In single-sbatch mode, auxiliary collection remains allocation-wide,

@@ -315,9 +315,6 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
 
     def _metadata_cmd(self) -> str:
         runtime = self.final_env_vars.get("ENABLE_RUNTIME_METADATA", "1") == "1"
-        host = self.final_env_vars.get("ENABLE_HOST_METADATA", "1") == "1"
-        if not runtime and not host:
-            return ""
         (self.test_run.output_path.absolute() / "metadata").mkdir(parents=True, exist_ok=True)
         num_nodes, _ = self.get_cached_nodes_spec()
         metadata_script_path = self.system.install_path.absolute()
@@ -325,9 +322,9 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         metadata_output = self.test_run.output_path.absolute() / "metadata" / "node-%N.toml"
         metadata_error = self.test_run.output_path.absolute() / "metadata" / "nodes.err"
 
-        # A workload rank hostfile forces arbitrary distribution, even with an explicit --distribution.
-        metadata_srun_prefix = ["env", "-u", "SLURM_HOSTFILE"] if self.nodelist_in_use else []
-        metadata_srun_prefix.extend(["srun", "--export=ALL", "--mpi=none", f"-N{num_nodes}"])
+        metadata_srun_prefix = ["srun", "--export=ALL", "--mpi=none"]
+        if not self.nodelist_in_use:
+            metadata_srun_prefix.append(f"-N{num_nodes}")
         if self.system.extra_srun_args:
             metadata_srun_prefix.append(self.system.extra_srun_args)
         if self.test_run.extra_srun_args:
@@ -335,8 +332,6 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
 
         metadata_srun_prefix = [
             *metadata_srun_prefix,
-            # The workload hostfile repeats nodes per rank; metadata needs one task per node.
-            *(["--distribution=block"] if self.nodelist_in_use else []),
             f"--ntasks={num_nodes}",
             "--ntasks-per-node=1",
             f"--output={metadata_output}",
@@ -345,7 +340,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
 
         image_path = self.image_path()
         if not image_path:
-            mode = [] if runtime and host else ["runtime" if runtime else "host-only"]
+            mode = [] if runtime else ["host-only"]
             return " ".join([*metadata_srun_prefix, "bash", f"{metadata_script_path}/slurm-metadata.sh", *mode])
 
         runtime_command_parts = [*metadata_srun_prefix, f"--container-image={image_path}"]
@@ -366,7 +361,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
                 "host" if runtime else "host-only",
             ]
         )
-        return "\n".join(cmd for enabled, cmd in [(runtime, runtime_command), (host, host_command)] if enabled)
+        return "\n".join([runtime_command, host_command]) if runtime else host_command
 
     def _enable_vboost_cmd(self) -> str:
         num_nodes, _ = self.system.get_nodes_by_spec(self.test_run.nnodes, self.test_run.nodes)

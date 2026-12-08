@@ -548,16 +548,11 @@ def _write_slurm_system_metadata(step_dir: Path, slurm_metadata: SlurmSystemMeta
         toml.dump(slurm_metadata.model_dump(), f)
 
 
-@pytest.mark.parametrize("mode", ["runtime", "host"])
-def test_load_partial_metadata(tmp_path: Path, slurm_metadata: SlurmSystemMetadata, mode: str):
+def test_load_host_only_metadata(tmp_path: Path, slurm_metadata: SlurmSystemMetadata):
     data = slurm_metadata.model_dump()
-    if mode == "runtime":
-        del data["system"]
-        data["network"] = {"libfabric_version": "1.0"}
-    else:
-        for section in ("mpi", "cuda", "nccl"):
-            del data[section]
-        del data["network"]["libfabric_version"]
+    for section in ("mpi", "cuda", "nccl"):
+        del data[section]
+    del data["network"]["libfabric_version"]
     metadata_dir = tmp_path / "metadata"
     metadata_dir.mkdir()
     with (metadata_dir / "node-0.toml").open("w") as f:
@@ -565,8 +560,8 @@ def test_load_partial_metadata(tmp_path: Path, slurm_metadata: SlurmSystemMetada
     loaded = load_system_metadata(tmp_path, tmp_path)
     assert loaded is not None
     assert loaded.slurm == slurm_metadata.slurm
-    assert (loaded.system is not None) == (mode == "host")
-    assert (loaded.mpi is not None) == (mode == "runtime")
+    assert loaded.system == slurm_metadata.system
+    assert loaded.mpi is None
 
 
 def _create_dse_iteration(
@@ -608,7 +603,6 @@ def test_dse_reporter(
     slurm_metadata: SlurmSystemMetadata,
     host_only: bool,
 ) -> None:
-    assert slurm_metadata.system is not None
     slurm_metadata.system.gpu_arch_type = "NVIDIA H100 80GB HBM3"
     if host_only:
         slurm_metadata.mpi = slurm_metadata.cuda = slurm_metadata.nccl = None

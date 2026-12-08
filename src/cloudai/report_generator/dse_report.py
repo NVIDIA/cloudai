@@ -296,7 +296,7 @@ def _build_iteration_summary(
     saved_runtime_sec = max(projected_runtime_sec - total_observed_runtime_sec, 0.0)
 
     metadata = load_system_metadata(iteration_dir / str(best_step.step), results_root)
-    gpu_arch_label = metadata.system.gpu_arch_type if metadata and metadata.system else None
+    gpu_arch_label = metadata.system.gpu_arch_type if metadata else None
     saved_gpu_hours = calculate_saved_gpu_hours(
         system=system,
         total_runtime_sec=total_observed_runtime_sec,
