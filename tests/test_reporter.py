@@ -124,6 +124,19 @@ def test_create_tarball_failure_leaves_no_tarball(
     assert not list(tmp_path.glob("results.tgz*"))
 
 
+def test_create_tarball_rebuild_keeps_permissions(tmp_path: Path, slurm_system: SlurmSystem) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    reporter.create_tarball(results_dir)
+    tarball_path = tmp_path / "results.tgz"
+    tarball_path.chmod(0o600)
+
+    reporter.create_tarball(results_dir)
+
+    assert tarball_path.stat().st_mode & 0o777 == 0o600
+
+
 def test_create_tarball_overlapping_creations_both_complete(
     tmp_path: Path, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch
 ) -> None:
