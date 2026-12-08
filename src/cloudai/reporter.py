@@ -315,7 +315,10 @@ class TarballReporter(Reporter):
     def create_tarball(self, directory: Path) -> None:
         tarball_path = Path(str(directory) + ".tgz")
         partial_path = Path(f"{tarball_path}.{uuid.uuid4().hex}.partial")
-        with tarfile.open(partial_path, "w:gz") as tar:
-            tar.add(directory, arcname=directory.name)
-        partial_path.replace(tarball_path)
+        try:
+            with tarfile.open(partial_path, "w:gz") as tar:
+                tar.add(directory, arcname=directory.name)
+            partial_path.replace(tarball_path)
+        finally:
+            partial_path.unlink(missing_ok=True)
         logging.info(f"Created tarball at {tarball_path}")

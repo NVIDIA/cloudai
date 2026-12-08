@@ -121,7 +121,7 @@ def test_create_tarball_failure_leaves_no_tarball(
     with pytest.raises(OSError, match="disk full"):
         reporter.create_tarball(results_dir)
 
-    assert not (tmp_path / "results.tgz").exists()
+    assert not list(tmp_path.glob("results.tgz*"))
 
 
 def test_create_tarball_overlapping_creations_both_complete(
