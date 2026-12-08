@@ -36,6 +36,7 @@ from contextlib import suppress
 from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -139,6 +140,25 @@ class TrajectoryRecord(Mapping[str, Any]):  # noqa: D101
         return deepcopy(self._numeric_values[cache_key])
 
 
+def _close_writer_descriptor(descriptors: list[int], gate: threading.RLock, owner_pid: int) -> None:
+    if owner_pid == os.getpid():
+        with gate:
+            if descriptors:
+                os.close(descriptors.pop())
+    elif descriptors:
+        os.close(descriptors.pop())
+
+
+def _close_inherited_writer(
+    finalizer: weakref.finalize, descriptors: list[int], gate: threading.RLock, owner_pid: int
+) -> None:
+    try:
+        _close_writer_descriptor(descriptors, gate, owner_pid)
+        finalizer()
+    finally:
+        gate.release()
+
+
 class Trajectory:
     """An ordered DataFrame of DSE steps persisted as core and metadata CSVs."""
 
@@ -147,6 +167,7 @@ class Trajectory:
     _core_fields = ("step", "action", "reward", "observation")
     _core_domains = frozenset(_core_fields)
     _csv_read_lock = threading.Lock()
+    _writer_descriptor_lock = threading.RLock()
 
     def __init__(
         self,
@@ -166,23 +187,37 @@ class Trajectory:
 
     def _activate_writer(self, mode: Literal["create", "resume", "adopt"]) -> None:
         _ensure_durable_directory(self._iteration_dir)
-        descriptor = os.open(self._iteration_dir / ".trajectory.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        descriptors: list[int] = []
+        gate = self._writer_descriptor_lock
+        owner_pid = os.getpid()
+        finalizer = weakref.finalize(self, _close_writer_descriptor, descriptors, gate, owner_pid)
+        os.register_at_fork(
+            before=gate.acquire,
+            after_in_parent=gate.release,
+            after_in_child=partial(_close_inherited_writer, finalizer, descriptors, gate, owner_pid),
+        )
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:
-            os.close(descriptor)
-            if error.errno in (errno.EACCES, errno.EAGAIN):
-                raise RuntimeError(f"trajectory history already has a writer: {self._iteration_dir}") from error
-            raise
-        self._writer_finalizer = weakref.finalize(self, os.close, descriptor)
-        try:
+            with gate:
+                descriptor = os.open(self._iteration_dir / ".trajectory.lock", os.O_CREAT | os.O_RDWR, 0o600)
+                descriptors.append(descriptor)
+                self._writer_finalizer = finalizer
+                self._writer_pid = owner_pid
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as error:
+                if error.errno in (errno.EACCES, errno.EAGAIN):
+                    raise RuntimeError(f"trajectory history already has a writer: {self._iteration_dir}") from error
+                raise
+            if owner_pid != os.getpid():
+                raise RuntimeError("trajectory writer belongs to another process")
             self._open_writer(mode)
-            self._writer_pid = os.getpid()
-            os.register_at_fork(after_in_child=self._writer_finalizer)
+            if owner_pid != os.getpid():
+                raise RuntimeError("trajectory writer belongs to another process")
         except BaseException:
-            self._writer_finalizer()
-            self._writer_finalizer = None
-            self._writer_pid = None
+            finalizer()
+            if owner_pid == os.getpid():
+                self._writer_finalizer = None
+                self._writer_pid = None
             raise
         self._create_boundary = None
 
@@ -234,8 +269,13 @@ class Trajectory:
                 link = current.readlink()
                 current = link if link.is_absolute() else current.parent / link
                 current = current.parent.resolve(strict=True) / current.name
-                if current.name == cls.file_name and current.parent != path.parent.resolve() and current not in targets:
-                    targets.append(current)
+                canonical = current.parent / cls.file_name
+                if (
+                    current.parent != path.parent.resolve()
+                    and canonical not in targets
+                    and (current.name == cls.file_name or _canonical_commit_applies(current, canonical))
+                ):
+                    targets.append(canonical)
             if seen:
                 current.lstat()
         except (OSError, RuntimeError) as error:
@@ -670,11 +710,6 @@ class Trajectory:
             raise ValueError("metadata overlaps a core trajectory domain")
         if self._schema_columns is not None and frozenset(record) != self._schema_columns:
             raise ValueError(f"record fields changed: expected {sorted(self._schema_columns)}, got {sorted(record)}")
-        action_columns = frozenset(name for name in record if name == "action" or name.startswith("action."))
-        if self._action_columns is not None and action_columns != self._action_columns:
-            raise ValueError(
-                f"record action fields changed: expected {sorted(self._action_columns)}, got {sorted(action_columns)}"
-            )
         core_row = {
             "step": step,
             "action": action,
@@ -688,7 +723,7 @@ class Trajectory:
         }
         serialized_core = {name: _csv_cell(value) for name, value in core_row.items()}
         serialized_metadata = {name: _csv_cell(value) for name, value in metadata_row.items()}
-        self._build_record(
+        decoded = self._build_record(
             self.output_path,
             2,
             serialized_core,
@@ -696,6 +731,12 @@ class Trajectory:
             sidecar=self.metadata_path,
             metadata_rows={step: (2, serialized_metadata)},
         )
+        _flatten_record(decoded)
+        action_columns = frozenset(_flatten_value("action", decoded["action"]))
+        if self._action_columns is not None and action_columns != self._action_columns:
+            raise ValueError(
+                f"record action fields changed: expected {sorted(self._action_columns)}, got {sorted(action_columns)}"
+            )
         snapshot = TrajectoryRecord(
             step, self.output_path, {"action": action, "reward": reward, "observation": observation}
         )
@@ -833,16 +874,22 @@ class Trajectory:
                 raise ValueError("retry payload differs from the pending trajectory record")
 
         marker = _read_commit(self._iteration_dir)
-        if marker != self._publication:
-            if self._pending is None or marker != self._pending["publication"]:
-                raise TrajectoryLoadError(
-                    self._iteration_dir / ".trajectory.commit.json", "publication changed unexpectedly"
-                )
+        if marker != self._publication and (self._pending is None or marker != self._pending["publication"]):
+            raise TrajectoryLoadError(
+                self._iteration_dir / ".trajectory.commit.json", "publication changed unexpectedly"
+            )
+        if self._pending is not None and marker == self._pending["publication"]:
             type(self).load(self._iteration_dir)
             _sync_directory(self._iteration_dir)
             self._accept_pending()
         if marker is not None and step == marker["last_step"]:
-            if marker["last_record_sha256"] not in record_digests:
+            matches = marker["last_record_sha256"] in record_digests
+            if not matches and self._last_append is None:
+                core_text, metadata_text = _committed_texts(self.output_path, marker)
+                _, core_rows, _ = _read_csv(self.output_path, required=self._core_fields, text=core_text)
+                _, metadata_rows, _ = _read_csv(self.metadata_path, required=("step",), text=metadata_text)
+                matches = _last_record_digest(core_rows, metadata_rows, normalize_step=True) in record_digests
+            if not matches:
                 raise ValueError(
                     "trajectory steps must increase; retry payload differs from the committed record at the same step"
                 )
@@ -857,22 +904,31 @@ class Trajectory:
     def _accept_pending(self) -> None:
         if self._pending is None:
             raise RuntimeError("trajectory has no pending publication")
-        pending = self._pending
-        record = pending["record"]
-        self._publication = pending["publication"]
-        self._hashes = pending["hashes"]
-        self._headers = pending["headers"]
-        self._rows.append(record)
-        position = len(self._rows) - 1
-        for fields, index in self._find_index.items():
-            if all(field in record for field in fields):
-                index.setdefault(tuple(_hashable_key(record[field]) for field in fields), []).append(position)
-        self._frame_dirty = True
-        self._records.append(pending["snapshot"])
-        self._last_append = (record, pending["snapshot"])
-        if self._schema_columns is None:
-            self._schema_columns = frozenset(record)
-        self._pending = None
+        try:
+            pending = self._pending
+            record = pending["record"]
+            position = pending.setdefault("position", len(self._rows))
+            self._publication = pending["publication"]
+            self._hashes = pending["hashes"]
+            self._headers = pending["headers"]
+            if len(self._records) == position:
+                self._records.append(pending["snapshot"])
+            self._frame_dirty = True
+            if len(self._rows) == position:
+                self._rows.append(record)
+            for fields, index in self._find_index.items():
+                if all(field in record for field in fields):
+                    positions = index.setdefault(tuple(_hashable_key(record[field]) for field in fields), [])
+                    if not positions or positions[-1] != position:
+                        positions.append(position)
+            self._last_append = (record, pending["snapshot"])
+            if self._schema_columns is None:
+                self._schema_columns = frozenset(record)
+            self._pending = None
+        except BaseException:
+            self._find_index.clear()
+            self._frame_dirty = True
+            raise
 
 
 def _flatten_value(key: str, value: object) -> dict[str, object]:
@@ -1211,13 +1267,20 @@ def _validate_committed_records(
 
 
 def _last_record_digest(
-    core_rows: list[tuple[int, dict[str, str]]], metadata_rows: list[tuple[int, dict[str, str]]]
+    core_rows: list[tuple[int, dict[str, str]]],
+    metadata_rows: list[tuple[int, dict[str, str]]],
+    *,
+    normalize_step: bool = False,
 ) -> str | None:
     if not core_rows:
         return None
     row = core_rows[-1][1]
     metadata = next(value for _, value in metadata_rows if int(value["step"]) == int(row["step"]))
-    return hashlib.sha256(_csv_bytes(tuple(row.values())) + b"\x00" + _csv_bytes(tuple(metadata.values()))).hexdigest()
+    cells = [
+        tuple(int(value) if normalize_step and name == "step" else value for name, value in saved.items())
+        for saved in (row, metadata)
+    ]
+    return hashlib.sha256(_csv_bytes(cells[0]) + b"\x00" + _csv_bytes(cells[1])).hexdigest()
 
 
 def _legacy_record_digest(core: Sequence[object], metadata: Sequence[object]) -> str:
@@ -1303,12 +1366,37 @@ def _ensure_durable_directory(directory: Path) -> None:
 
 
 def _replace_synced(path: Path, data: bytes, mode: int | None = None) -> None:
+    access_acl_name = "system.posix_acl_access"
+    get_access_acl = getattr(os, "getxattr", None)
+    set_access_acl = getattr(os, "setxattr", None)
+    remove_access_acl = getattr(os, "removexattr", None)
+    existing = False
     with suppress(FileNotFoundError):
         mode = stat.S_IMODE(path.stat().st_mode)
+        existing = True
+    access_acl = None
+    if existing and get_access_acl is not None and set_access_acl is not None and remove_access_acl is not None:
+        try:
+            access_acl = get_access_acl(path, access_acl_name)
+        except OSError as error:
+            if error.errno not in (errno.ENODATA, getattr(errno, "ENOATTR", errno.ENODATA), errno.ENOTSUP):
+                raise
     temporary = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
-    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666 if mode is None else mode)
+    creation_mode = 0o666 if mode is None else mode
+    if existing:
+        creation_mode &= 0o600
+    descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, creation_mode)
     try:
         with os.fdopen(descriptor, "wb") as handle:
+            if existing and get_access_acl is not None and set_access_acl is not None and remove_access_acl is not None:
+                if access_acl is None:
+                    try:
+                        remove_access_acl(handle.fileno(), access_acl_name)
+                    except OSError as error:
+                        if error.errno not in (errno.ENODATA, getattr(errno, "ENOATTR", errno.ENODATA), errno.ENOTSUP):
+                            raise
+                else:
+                    set_access_acl(handle.fileno(), access_acl_name, access_acl)
             if mode is not None:
                 os.fchmod(handle.fileno(), mode)
             handle.write(data)

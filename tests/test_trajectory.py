@@ -16,18 +16,21 @@
 
 from __future__ import annotations
 
+import ast
 import builtins
 import copy
 import csv
 import errno
 import fcntl
 import gc
+import inspect
 import io
 import json
 import math
 import os
 import pickle
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -247,8 +250,14 @@ def test_first_row_establishes_fixed_schema(tmp_path: Path) -> None:
     del adopted
     gc.collect()
     mixed = Trajectory(iteration_dir=heterogeneous, mode="resume")
+    existing = mixed.find(action={"x": 1})
+    assert existing is not None and existing["step"] == 1
     mixed.append(step=3, action={"z": 3}, reward=3.0, observation=[])
     assert mixed.records()[-1]["action"] == {"z": 3}
+    existing = mixed.find(action={"x": 1})
+    newest = mixed.find(action={"z": 3})
+    assert existing is not None and existing["step"] == 1
+    assert newest is not None and newest["step"] == 3
     with pytest.raises(ValueError):
         mixed.append(step=4, action={"different": 4}, reward=4.0, observation=[])
 
@@ -2188,13 +2197,17 @@ def test_failed_activation_never_adopts_another_boundary(tmp_path: Path, recordi
     )
 
 
-@pytest.mark.parametrize("refusal", ["core-overlap", "payload", "nul", "snapshot", "nul-header"])
+@pytest.mark.parametrize(
+    "refusal", ["core-overlap", "payload", "nul", "snapshot", "nul-header", "serialized-collision"]
+)
 def test_first_append_refusals_leave_the_location_available(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
     directory = tmp_path / "history"
     writer = Trajectory(iteration_dir=directory)
-    action: dict[str, Any] = {"x": object() if refusal == "payload" else 1}
+    action: object = {"x": object() if refusal == "payload" else 1}
+    if refusal == "serialized-collision":
+        action = "{'x': {'y': 1}, 'x.y': 2}"
     values: dict[str, Any] = (
         {"action.extra": 1} if refusal == "core-overlap" else {"label": "A\x00B" if refusal == "nul" else "A"}
     )
@@ -2315,6 +2328,36 @@ def test_active_writer_fork_keeps_parent_ownership_and_releases_child_descriptor
         "child_exit": 0,
     }
     assert [record.step for record in Trajectory.load(tmp_path / "history").records()] == [1]
+
+    for mode in ["activating", "before-fork-gc", "cross-gate"]:
+        location = tmp_path / mode
+        process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).parent / "ref_data/trajectory/fork_owner.py"), str(location), mode],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            output, error = process.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.communicate(timeout=5)
+            raise
+        assert process.returncode == 0, error
+        result = json.loads(output)
+        if mode == "cross-gate":
+            assert result == {"cross_gate_completed": True, "A_rows": [1], "B_rows": [1], "child_exit": 0}
+            continue
+        assert result["child_without_append"]
+        assert result["parent_release_allows_resume"]
+        assert result["parent_rows_after_resume"] == [1]
+        assert result["child_alive_until_release"]
+        assert result["child_exit"] == 0
+        if mode == "activating":
+            assert result["parent_lock_held"]
+            assert result["inherited_activation_rejected"]
+        assert [record.step for record in Trajectory.load(location / "history").records()] == [1]
 
 
 @pytest.mark.parametrize("alias_name", ["trajectory.csv", "history.csv"])
@@ -2444,10 +2487,32 @@ def test_linked_histories_keep_the_owning_publication(
     with pytest.raises(trajectory_module.TrajectoryLoadError):
         Trajectory.load(first_link)
 
+    renamed_directory = tmp_path / "renamed-owner"
+    renamed_directory.mkdir()
+    shutil.copyfile(writer.output_path, renamed_directory / "renamed.csv")
+    shutil.copyfile(writer.metadata_path, renamed_directory / "metadata.csv")
+    renamed_marker = renamed_directory / ".trajectory.commit.json"
+    renamed_marker.write_bytes((directory / renamed_marker.name).read_bytes())
+    (renamed_directory / "trajectory.csv").symlink_to("renamed.csv")
+    renamed_links = tmp_path / "renamed-links"
+    renamed_links.mkdir()
+    direct = renamed_links / alias_name
+    direct.symlink_to("../renamed-owner/renamed.csv")
+    (renamed_links / "metadata.csv").write_text("step,env_params.context\n1,selected\n2,selected\n")
+    assert [dict(record) for record in Trajectory.load(direct).records()] == visible
+    renamed_marker.write_bytes(b"invalid")
+    with pytest.raises(trajectory_module.TrajectoryLoadError):
+        Trajectory.load(direct)
+    renamed_marker.unlink()
+    unmanaged = Trajectory.load(direct).records()
+    assert [record.step for record in unmanaged] == [1, 2]
+    assert all(record.source == direct for record in unmanaged)
+    assert all(record["env_params"] == {"context": "selected"} for record in unmanaged)
+
 
 @pytest.mark.parametrize("mask", [0o027, 0o077])
 def test_publication_access_follows_data_and_preserves_shared_markers(
-    tmp_path: Path, mask: int, recording_faults
+    tmp_path: Path, mask: int, recording_faults, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
 ) -> None:
     creation = recording_faults("creation-mode", tmp_path, 1)
     previous = os.umask(mask)
@@ -2476,6 +2541,121 @@ def test_publication_access_follows_data_and_preserves_shared_markers(
             observed = [mode for path, mode in creation.get("created_modes", []) if path.parent == legacy]
             assert observed
             assert all(mode & ~access == 0 for mode in observed)
+
+        supports_acl = all(hasattr(os, name) for name in ("getxattr", "setxattr", "removexattr"))
+        request.node.user_properties.append(("real_acl_subsection_executed", supports_acl))
+        if supports_acl:
+            access_name = "system.posix_acl_access"
+            default_name = "system.posix_acl_default"
+            acl = (Path(__file__).parent / "ref_data/trajectory/recorded-posix-access-acl.bin").read_bytes()
+            shared_directory = tmp_path / "shared-acl"
+            shared = Trajectory(iteration_dir=shared_directory)
+            shared.append(step=1, action={}, reward=1.0, observation=[])
+            shared_marker = shared_directory / marker.name
+            os.setxattr(shared_marker, access_name, acl)
+            expected_acl = os.getxattr(shared_marker, access_name)
+            expected_mode = stat.S_IMODE(shared_marker.stat().st_mode)
+            shared.append(step=2, action={}, reward=2.0, observation=[])
+            assert os.getxattr(shared_marker, access_name) == expected_acl
+            assert stat.S_IMODE(shared_marker.stat().st_mode) == expected_mode
+            ordinary_directory = tmp_path / "default-acl"
+            ordinary_directory.mkdir()
+            ordinary = ordinary_directory / "ordinary-file"
+            ordinary.write_bytes(b"")
+            without_acl = Trajectory(iteration_dir=ordinary_directory)
+            without_acl.append(step=1, action={}, reward=1.0, observation=[])
+            plain_marker = ordinary_directory / marker.name
+            with pytest.raises(OSError) as absent:
+                os.getxattr(plain_marker, access_name)
+            assert absent.value.errno == errno.ENODATA
+            os.setxattr(ordinary_directory, default_name, acl)
+            without_acl.append(step=2, action={}, reward=2.0, observation=[])
+            with pytest.raises(OSError) as absent:
+                os.getxattr(plain_marker, access_name)
+            assert absent.value.errno == errno.ENODATA
+            new_directory = tmp_path / "new-default-acl"
+            new_directory.mkdir()
+            os.setxattr(new_directory, default_name, acl)
+            reference = new_directory / "ordinary-file"
+            reference.write_bytes(b"")
+            inherited = os.getxattr(reference, access_name)
+            fresh = Trajectory(iteration_dir=new_directory)
+            fresh.append(step=1, action={}, reward=1.0, observation=[])
+            assert os.getxattr(new_directory / marker.name, access_name) == inherited
+            original_acl = os.getxattr
+            failed = []
+
+            def unavailable_acl(target, attribute, *args, **kwargs):
+                same = (
+                    os.path.samestat(os.fstat(target), shared_marker.stat())
+                    if isinstance(target, int)
+                    else Path(target) == shared_marker
+                )
+                if attribute == access_name and same and not failed:
+                    failed.append(True)
+                    raise OSError(errno.EIO, "ACL unavailable")
+                return original_acl(target, attribute, *args, **kwargs)
+
+            committed_marker = shared_marker.read_bytes()
+            with monkeypatch.context() as boundary:
+                boundary.setattr(os, "getxattr", unavailable_acl)
+                with pytest.raises(OSError, match="ACL unavailable"):
+                    shared.append(step=3, action={}, reward=3.0, observation=[])
+            assert failed
+            assert shared_marker.read_bytes() == committed_marker
+            assert [record.step for record in Trajectory.load(shared_directory).records()] == [1, 2]
+            shared.append(step=3, action={}, reward=3.0, observation=[])
+            assert [record.step for record in shared.records()] == [1, 2, 3]
+            assert os.getxattr(shared_marker, access_name) == expected_acl
+
+            for selected, selected_marker, operation_name, next_step in [
+                (shared, shared_marker, "setxattr", 4),
+                (without_acl, plain_marker, "removexattr", 3),
+            ]:
+                operation = getattr(os, operation_name)
+                failed_changes = []
+                descriptor_arguments = []
+
+                def unavailable_change(
+                    target,
+                    attribute,
+                    *args,
+                    original=operation,
+                    failures=failed_changes,
+                    descriptors=descriptor_arguments,
+                    **kwargs,
+                ):
+                    descriptors.append(isinstance(target, int))
+                    if isinstance(target, int):
+                        assert stat.S_ISREG(os.fstat(target).st_mode)
+                    if attribute == access_name and not failures:
+                        failures.append(True)
+                        raise OSError(errno.EIO, "ACL update unavailable")
+                    return original(target, attribute, *args, **kwargs)
+
+                previous_marker = selected_marker.read_bytes()
+                with monkeypatch.context() as boundary:
+                    boundary.setattr(os, operation_name, unavailable_change)
+                    with pytest.raises(OSError, match="ACL update unavailable"):
+                        selected.append(step=next_step, action={}, reward=float(next_step), observation=[])
+                assert failed_changes and descriptor_arguments and all(descriptor_arguments)
+                assert selected_marker.read_bytes() == previous_marker
+                assert [record.step for record in Trajectory.load(selected_marker.parent).records()] == list(
+                    range(1, next_step)
+                )
+                selected.append(step=next_step, action={}, reward=float(next_step), observation=[])
+                assert [record.step for record in selected.records()] == list(range(1, next_step + 1))
+        with monkeypatch.context() as boundary:
+            for operation_name in ("getxattr", "setxattr", "removexattr"):
+                boundary.delattr(os, operation_name, raising=False)
+            portable_directory = tmp_path / "without-acl-apis"
+            portable = Trajectory(iteration_dir=portable_directory)
+            portable.append(step=1, action={}, reward=1.0, observation=[])
+            portable_marker = portable_directory / marker.name
+            portable_marker.chmod(0o640)
+            portable.append(step=2, action={}, reward=2.0, observation=[])
+            assert stat.S_IMODE(portable_marker.stat().st_mode) == 0o640
+            assert [record.step for record in Trajectory.load(portable_directory).records()] == [1, 2]
     finally:
         os.umask(previous)
 
@@ -2520,3 +2700,141 @@ def test_overlapping_append_refuses_without_blocking_other_serial_writers(
     assert retried_row["step"] == 2
     writer.append(step=3, action={"x": 3}, reward=3.0, observation=[])
     assert [record.step for record in Trajectory.load(tmp_path / "history").records()] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("form", ["serialized-resume", "zero-padded-adopt"])
+def test_serialized_rows_keep_action_identity_and_legacy_step_payload(tmp_path: Path, form: str) -> None:
+    directory = tmp_path / "history"
+    payload = {"logging": {"note": "quoted\rreturn"}}
+    if form == "serialized-resume":
+        action: object = "{'x': 1}"
+        writer = Trajectory(iteration_dir=directory)
+        writer.append(step=1, action=action, reward=1.0, observation=[1.0], **payload)
+        assert Trajectory.load(directory).records()[0]["action"] == {"x": 1}
+        del writer
+        gc.collect()
+        reopened = Trajectory(iteration_dir=directory, mode="resume")
+    else:
+        action = {"x": 1}
+        directory.mkdir()
+        with (directory / "trajectory.csv").open("w", newline="") as handle:
+            rows = csv.writer(handle)
+            rows.writerow(["reward", "step", "observation", "action"])
+            rows.writerow(["1.0", "01", "[1.0]", "{'x': 1}"])
+        with (directory / "metadata.csv").open("w", newline="") as handle:
+            rows = csv.writer(handle)
+            rows.writerow(["logging.note", "step"])
+            rows.writerow(["quoted\rreturn", "01"])
+        reopened = Trajectory(iteration_dir=directory, mode="adopt")
+    paths = [reopened.output_path, reopened.metadata_path, directory / ".trajectory.commit.json"]
+    before = {path: path.read_bytes() for path in paths}
+    retried = reopened.append(step=1, action=action, reward=1.0, observation=[1.0], **payload)
+    assert retried["step"] == 1
+    assert [record["action"] for record in reopened.records()] == [{"x": 1}]
+    assert {path: path.read_bytes() for path in paths} == before
+    with pytest.raises(ValueError):
+        reopened.append(step=1, action=action, reward=2.0, observation=[1.0], **payload)
+    assert {path: path.read_bytes() for path in paths} == before
+    reopened.append(step=2, action=action, reward=2.0, observation=[2.0], **payload)
+    assert [record.step for record in Trajectory.load(directory).records()] == [1, 2]
+    if form == "zero-padded-adopt":
+        assert reopened.output_path.read_bytes().startswith(before[reopened.output_path])
+        assert reopened.metadata_path.read_bytes().startswith(before[reopened.metadata_path])
+
+
+@pytest.mark.parametrize("seed_rows", [0, 1])
+def test_interrupted_acceptance_retries_restore_all_public_views(
+    tmp_path: Path, seed_rows: int, request: pytest.FixtureRequest
+) -> None:
+    source_lines, source_start = inspect.getsourcelines(Trajectory)
+    parsed = ast.parse("".join(source_lines))
+    parsed_class = next(node for node in parsed.body if isinstance(node, ast.ClassDef))
+    definition = next(
+        node for node in parsed_class.body if isinstance(node, ast.FunctionDef) and node.name == "_accept_pending"
+    )
+    boundaries = []
+    statements = next((node.body for node in definition.body if isinstance(node, ast.Try)), definition.body)
+    for statement in statements:
+        mutates = any(
+            (isinstance(n, ast.Assign) and any(isinstance(target, ast.Attribute) for target in n.targets))
+            or (
+                isinstance(n, ast.Call)
+                and isinstance(n.func, ast.Attribute)
+                and n.func.attr in {"append", "setdefault"}
+            )
+            for n in ast.walk(statement)
+        )
+        if mutates:
+            boundaries.append(("line", source_start + statement.lineno - 1))
+    boundaries.append(("return", None))
+    assert boundaries
+    previous_trace = sys.gettrace()
+    for position, (event_kind, boundary_line) in enumerate(boundaries):
+        directory = tmp_path / str(position)
+        writer = Trajectory(iteration_dir=directory)
+        if seed_rows:
+            writer.append(step=1, action={"x": 1}, reward=1.0, observation={"metric": 1.0})
+        writer.find(action={"x": 1})
+        writer.find(action={"x": seed_rows + 1})
+        writer.find(step=seed_rows + 1)
+        initial_frame = writer.dataframe
+        assert len(initial_frame) == seed_rows
+        step = seed_rows + 1
+        observed = []
+
+        def interrupt(frame, event, arg, expected_event=event_kind, expected_line=boundary_line, seen=observed):
+            if (
+                frame.f_code.co_filename == trajectory_module.__file__
+                and frame.f_code.co_name == definition.name
+                and event == expected_event
+                and (expected_line is None or frame.f_lineno == expected_line)
+            ):
+                seen.append((event, frame.f_lineno))
+                sys.settrace(previous_trace)
+                raise InterruptedError("acceptance interrupted")
+            return interrupt
+
+        try:
+            sys.settrace(interrupt)
+            with pytest.raises(InterruptedError, match="acceptance interrupted"):
+                writer.append(step=step, action={"x": step}, reward=float(step), observation={"metric": float(step)})
+        finally:
+            sys.settrace(previous_trace)
+        assert observed
+        query_errors = []
+        for query in [
+            writer.records,
+            lambda writer=writer, step=step: writer.find(action={"x": step}),
+            lambda writer=writer: writer.dataframe,
+        ]:
+            try:
+                query()
+            except Exception as error:
+                query_errors.append(type(error).__name__)
+        pre_retry_steps = None
+        pre_retry_cached = None
+        try:
+            pre_retry_steps = [record.step for record in writer.records()]
+            cached = writer.find(step=step)
+            pre_retry_cached = None if cached is None else cached["step"]
+        except Exception as error:
+            query_errors.append(type(error).__name__)
+        request.node.user_properties.append((f"queries-{position}", json.dumps(query_errors)))
+        retried = writer.append(step=step, action={"x": step}, reward=float(step), observation={"metric": float(step)})
+        assert retried["step"] == step, query_errors
+        expected = list(range(1, step + 1))
+        assert [record.step for record in writer.records()] == expected
+        assert list(writer.dataframe["step"]) == expected
+        assert len(writer) == step
+        matched = writer.find(action={"x": step})
+        assert matched is not None and matched["step"] == step
+        assert writer.find(action={"x": 999}) is None
+        assert [record.step for record in Trajectory.load(directory).records()] == expected
+        writer.append(
+            step=step + 1, action={"x": step + 1}, reward=float(step + 1), observation={"metric": float(step + 1)}
+        )
+        assert [record.step for record in writer.records()] == [*expected, step + 1]
+        assert list(writer.dataframe["step"]) == [*expected, step + 1]
+        matched_next = writer.find(action={"x": step + 1})
+        assert matched_next is not None and matched_next["step"] == step + 1
+        assert pre_retry_steps is None or pre_retry_cached == (step if step in pre_retry_steps else None)

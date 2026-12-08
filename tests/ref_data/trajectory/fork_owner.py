@@ -15,43 +15,47 @@
 # limitations under the License.
 
 
+import fcntl
 import gc
 import json
 import os
 import select
 import sys
+import threading
 from pathlib import Path
 
 from cloudai.configurator import Trajectory
 
 
-def main():
-    directory = Path(sys.argv[1]) / "history"
-    writer = Trajectory(iteration_dir=directory)
-    writer.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
-    memory = Trajectory(iteration_dir=directory / "child-memory")
-    reading, writing = os.pipe()
-    stop_reading, stopping = os.pipe()
-    child = os.fork()
-    if child == 0:
-        os.close(reading)
-        os.close(stopping)
-        try:
+def child_report(owner, memory, channels, mode, activation_rejected=None):
+    reading, writing, stop_reading, stopping = channels
+    os.close(reading)
+    os.close(stopping)
+    result: dict[str, object]
+    try:
+        if mode == "active":
             try:
-                writer.append(step=2, action={"x": 2}, reward=2.0, observation=[2.0])
+                owner[0].append(step=2, action={"x": 2}, reward=2.0, observation=[2.0])
             except RuntimeError:
                 rejected = True
             else:
                 rejected = False
             memory.append(step=1, action={}, reward=1.0, observation=[])
             result = {"child_write_rejected": rejected, "child_memory_rows": len(memory)}
-        except Exception as error:
-            result = {"worker_error": repr(error)}
-        os.write(writing, json.dumps(result).encode())
-        os.close(writing)
-        os.read(stop_reading, 1)
-        os.close(stop_reading)
-        return
+        else:
+            result = {"child_without_append": True}
+            if mode == "activating":
+                result["inherited_activation_rejected"] = activation_rejected
+    except Exception as error:
+        result = {"worker_error": repr(error)}
+    os.write(writing, json.dumps(result).encode())
+    os.close(writing)
+    os.read(stop_reading, 1)
+    os.close(stop_reading)
+
+
+def parent_report(owner, memory, channels, child, directory, mode):
+    reading, writing, stop_reading, stopping = channels
     os.close(writing)
     os.close(stop_reading)
     try:
@@ -59,16 +63,17 @@ def main():
         if not ready:
             raise RuntimeError("fork child did not report its public operation")
         result = json.loads(os.read(reading, 65536))
-        try:
-            competing = Trajectory(iteration_dir=directory, mode="resume")
-        except RuntimeError:
-            result["parent_lock_held"] = True
-        else:
-            result["parent_lock_held"] = False
-            del competing
+        if mode != "before-fork-gc":
+            try:
+                competing = Trajectory(iteration_dir=directory, mode="resume")
+            except RuntimeError:
+                result["parent_lock_held"] = True
+            else:
+                result["parent_lock_held"] = False
+                del competing
+                gc.collect()
+            owner.clear()
             gc.collect()
-        del writer
-        gc.collect()
         try:
             resumed = Trajectory(iteration_dir=directory, mode="resume")
         except RuntimeError:
@@ -82,11 +87,125 @@ def main():
         result["parent_memory_rows"] = len(memory)
     finally:
         os.close(reading)
-        os.write(stopping, b"x")
-        os.close(stopping)
-        _, status = os.waitpid(child, 0)
+        try:
+            os.write(stopping, b"x")
+        finally:
+            os.close(stopping)
+            _, status = os.waitpid(child, 0)
     result["child_exit"] = os.waitstatus_to_exitcode(status)
     print(json.dumps(result))
+
+
+def cross_gate_report(root):
+    first_entered = threading.Event()
+    fork_phase = threading.Event()
+    second_completed = threading.Event()
+    keepers = []
+    errors = []
+    opened = os.open
+
+    def pause_first(path, flags, mode=0o777, *args, **kwargs):
+        descriptor = opened(path, flags, mode, *args, **kwargs)
+        if Path(path) == root / "A" / ".trajectory.lock":
+            first_entered.set()
+            if second_completed.wait(1):
+                if not fork_phase.wait(5):
+                    raise RuntimeError("fork callback did not reach the observed phase")
+                print("parallel activation and fork callback observed", file=sys.stderr, flush=True)
+            keepers.clear()
+            gc.collect()
+        return descriptor
+
+    def activate_first():
+        try:
+            first = Trajectory(iteration_dir=root / "A")
+            first.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
+        except Exception as error:
+            errors.append(repr(error))
+
+    os.open = pause_first
+    try:
+        thread = threading.Thread(target=activate_first)
+        thread.start()
+        if not first_entered.wait(5):
+            raise RuntimeError("first activation did not reach descriptor acquisition")
+        os.register_at_fork(before=fork_phase.set)
+        second = Trajectory(iteration_dir=root / "B")
+        second.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
+        keepers.append(second)
+        del second
+        second_completed.set()
+        child = os.fork()
+        if child == 0:
+            return
+        _, status = os.waitpid(child, 0)
+        thread.join(5)
+        if thread.is_alive() or errors:
+            raise RuntimeError(f"independent activation did not finish: {errors}")
+        print(
+            json.dumps(
+                {
+                    "cross_gate_completed": True,
+                    "A_rows": [record.step for record in Trajectory.load(root / "A").records()],
+                    "B_rows": [record.step for record in Trajectory.load(root / "B").records()],
+                    "child_exit": os.waitstatus_to_exitcode(status),
+                }
+            )
+        )
+    finally:
+        os.open = opened
+
+
+def activate_owner(owner, memory, channels, mode):
+    child = None
+    if mode == "activating":
+        original_lock = fcntl.flock
+
+        def fork_after_lock(descriptor, operation):
+            nonlocal child
+            original_lock(descriptor, operation)
+            if operation & fcntl.LOCK_EX and child is None:
+                child = os.fork()
+
+        fcntl.flock = fork_after_lock
+    activation_rejected = None
+    try:
+        owner[0].append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])
+    except Exception as error:
+        if mode != "activating" or child != 0:
+            raise
+        activation_rejected = isinstance(error, RuntimeError)
+    if mode == "activating" and child == 0:
+        child_report(owner, memory, channels, mode, activation_rejected)
+        return 0
+    return child
+
+
+def main():
+    directory = Path(sys.argv[1]) / "history"
+    mode = sys.argv[2] if len(sys.argv) > 2 else "active"
+    if mode == "cross-gate":
+        cross_gate_report(directory.parent)
+        return
+    channels = (*os.pipe(), *os.pipe())
+    owner = [Trajectory(iteration_dir=directory)]
+    memory = Trajectory(iteration_dir=directory / "child-memory")
+    if mode == "before-fork-gc":
+
+        def release_owner():
+            owner.clear()
+            gc.collect()
+
+        os.register_at_fork(before=release_owner)
+    child = activate_owner(owner, memory, channels, mode)
+    if child == 0:
+        return
+    if child is None:
+        child = os.fork()
+        if child == 0:
+            child_report(owner, memory, channels, mode)
+            return
+    parent_report(owner, memory, channels, child, directory, mode)
 
 
 if __name__ == "__main__":

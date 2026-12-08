@@ -149,6 +149,8 @@ metadata raise `TrajectoryLoadError` without returning a partial history.
 `trial.source` and `trial.row` identify CSV provenance. Loading never changes files. When all history artifacts are absent,
 `missing_ok=True` permits loading an empty history. A header-only history also
 loads as empty without that flag. Partial or corrupt histories still raise.
+Aliases to managed CSVs still read only complete steps and keep their metadata,
+including when the target CSV was renamed.
 
 ## Writing DSE Trajectories
 
@@ -185,18 +187,24 @@ Each append writes the step to both CSVs, then marks it complete in
 resume discards unfinished writes. `metadata.csv` is created even when it
 contains only steps.
 
-New histories respect the process umask. Replacement markers retain their
-permissions; new adoption files use permission bits no broader than the existing CSVs.
+Replacements retain permission bits and, when supported, existing POSIX access ACLs. New files use
+normal filesystem ownership and ACL inheritance; adoption limits their permission
+bits to those of the existing CSVs.
 
 Crash recovery assumes an already durable output-directory path and a filesystem
 that honors file and directory synchronization.
 
 Retry identical values at the same step to acknowledge an interrupted append
-exactly once. Pending values and the last step recorded by the same writer must
+exactly once. A retry also completes interrupted updates to the history in memory.
+Pending values and the last step recorded by the same writer must
 match exactly on retry. Retrying the last step reopened by `resume` or `adopt`
-uses only saved CSV values. Older steps and a second live writer are refused.
+compares its integer step and saved CSV values. Older steps and a second live
+writer are refused.
 
 Serialized gym adapters resolve to their original live owner within the creating
-process; reconstruction in another process is refused. A forked child cannot
-write through an inherited writer or keep its lock after the parent releases
-ownership.
+process; reconstruction in another process is refused. A child cannot call
+`append()` on an inherited active writer.
+
+Python `os.fork()` hooks close inherited writer lock descriptors, including while
+a writer starts. Forks bypassing these hooks, or initiated by signal handlers
+during writer operations, are unsupported.
