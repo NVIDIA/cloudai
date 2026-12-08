@@ -169,10 +169,15 @@ class S3UploadReporter(Reporter):
             Whether the tarball was uploaded.
         """
         tarball_path = Path(str(self.results_root) + ".tgz")
-        if not tarball_path.exists() or self._tarball_is_stale(tarball_path):
-            TarballReporter(self.system, self.test_scenario, self.results_root, self.config).create_tarball(
-                self.results_root
-            )
+        try:
+            if not tarball_path.exists() or self._tarball_is_stale(tarball_path):
+                TarballReporter(self.system, self.test_scenario, self.results_root, self.config).create_tarball(
+                    self.results_root
+                )
+        except Exception as e:
+            logging.warning(f"Failed to prepare tarball {tarball_path}, see debug log for details")
+            logging.debug(e, exc_info=True)
+            return False
 
         key = join_key(key_prefix, tarball_path.name)
         try:

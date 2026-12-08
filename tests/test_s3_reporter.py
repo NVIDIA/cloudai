@@ -344,6 +344,15 @@ class TestS3UploadReporter:
 
         assert reporter.upload_tarball(store, "prefix") is not fails
 
+    def test_upload_tarball_reports_preparation_failure(self, slurm_system: SlurmSystem, results_dir: Path) -> None:
+        store = MagicMock()
+        reporter = self.reporter(slurm_system, results_dir, bucket="my-bucket", upload_tarball=True)
+
+        with patch("cloudai.s3_reporter.TarballReporter.create_tarball", side_effect=OSError("disk full")):
+            assert reporter.upload_tarball(store, "prefix") is False
+
+        store.upload_file.assert_not_called()
+
     def test_preparation_approves_destination_before_s3_io(self, slurm_system: SlurmSystem, results_dir: Path) -> None:
         events = []
         approved_store = MagicMock()
