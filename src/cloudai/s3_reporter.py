@@ -78,7 +78,6 @@ class S3UploadReporter(Reporter):
     """Uploads the scenario results directory to object storage."""
 
     def prepare_upload(self, request: S3UploadRequest) -> Optional[PreparedS3Upload]:
-        """Return the store and key prefix for the upload, or None to skip it."""
         if not request.bucket:
             logging.warning(
                 "S3 upload is enabled but no bucket is configured. "

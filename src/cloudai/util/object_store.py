@@ -132,11 +132,9 @@ class S3ObjectStore(ObjectStore):
     """
     S3-backed object store.
 
-    An optional preconfigured client supports temporary credentials without
-    changing process-wide AWS settings. It carries its own endpoint and region,
-    so ``endpoint_url`` and ``region`` are then unused. Without one (``client=None``),
-    a client is created lazily and credentials are resolved by boto3's standard
-    chain. Secrets are never read from CloudAI configuration.
+    Credentials are resolved by boto3's standard chain (``AWS_*`` environment variables,
+    ``~/.aws/credentials``, instance/IAM roles), so no secrets are read from CloudAI
+    configuration files.
     """
 
     def __init__(
