@@ -161,17 +161,14 @@ EOF
 }
 
 case "${1:-all}" in
-    host-only)
-        identity_metadata
-        echo "[network]"
-        physical_network_metadata
-        echo
-        system_metadata
-        ;;
     runtime)
         runtime_metadata
         ;;
     host)
+        if [[ "${2:-}" == "--standalone" ]]; then
+            identity_metadata
+            echo "[network]"
+        fi
         echo
         physical_network_metadata
         echo

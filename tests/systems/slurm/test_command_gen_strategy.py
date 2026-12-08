@@ -317,13 +317,13 @@ def test_metadata_collection_flags(strategy_fixture: SlurmCommandGenStrategy, ru
     assert command
     assert (strategy_fixture.test_run.output_path / "metadata").exists()
     if not container:
-        mode = "" if runtime else " host-only"
+        mode = "" if runtime else " host --standalone"
         assert command.endswith(f"slurm-metadata.sh{mode}")
     else:
         assert ("--container-image=" in command) == runtime
         assert ("--open-mode=append" in command) == runtime
-        assert ("host-only" in command) == (not runtime)
-        assert command.endswith("slurm-metadata.sh host" if runtime else "slurm-metadata.sh host-only")
+        assert ("--standalone" in command) == (not runtime)
+        assert command.endswith("slurm-metadata.sh host" if runtime else "slurm-metadata.sh host --standalone")
 
 
 def test_collector_env_precedence(strategy_fixture: SlurmCommandGenStrategy):

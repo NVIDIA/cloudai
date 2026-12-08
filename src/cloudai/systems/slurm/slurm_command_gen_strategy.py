@@ -340,7 +340,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
 
         image_path = self.image_path()
         if not image_path:
-            mode = [] if runtime else ["host-only"]
+            mode = [] if runtime else ["host", "--standalone"]
             return " ".join([*metadata_srun_prefix, "bash", f"{metadata_script_path}/slurm-metadata.sh", *mode])
 
         runtime_command_parts = [*metadata_srun_prefix, f"--container-image={image_path}"]
@@ -358,7 +358,8 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
                 *(["--open-mode=append"] if runtime else []),
                 "bash",
                 f"{metadata_script_path}/slurm-metadata.sh",
-                "host" if runtime else "host-only",
+                "host",
+                *([] if runtime else ["--standalone"]),
             ]
         )
         return "\n".join([runtime_command, host_command]) if runtime else host_command
