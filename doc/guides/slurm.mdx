@@ -216,3 +216,82 @@ extra_args: list[str] = []
 ```
 
 Fields with `None` value are not passed to `nsys` command.
+
+<Anchor id="metadata-collection" />
+
+### Metadata collection
+
+Before the workload starts, CloudAI collects software and hardware metadata with `srun`.
+For container workloads, runtime collection runs inside the workload image; host collection
+runs outside the container and appends to the same `metadata/node-<hostname>.toml` files.
+For workloads without a container, both collections run on the host.
+
+| Collection | Recorded information |
+| --- | --- |
+| Runtime | MPI and HPC-X versions; CUDA build, runtime, driver, and toolkit versions; NCCL version and commit; libfabric version. |
+| Physical network (host) | NIC inventory and count, HCA firmware, MOFED and DOCA versions, and network/switch labels when supplied. |
+| System (host) | OS and kernel versions, CPU model and architecture, GPU model and count. |
+| Identity | User, Slurm cluster, job ID, node list, and task counts from the collection environment. |
+
+Metadata is stored in the test execution directory. With `--single-sbatch`, it is collected
+once at the scenario root, using the first test's resolved environment and image.
+
+Runtime collection is enabled by default. To skip its separate container launch and reduce
+overhead for short benchmarks, add this to the system TOML:
+
+```toml
+[global_env_vars]
+ENABLE_RUNTIME_METADATA = "0"
+```
+
+Use `[extra_env_vars]` in a test TOML to override the system setting for that test.
+An absent flag defaults to `"1"`; explicitly set `"1"` to enable collection or `"0"` to disable it.
+For single-sbatch scenarios, use system-level settings consistently across the allocation.
+
+Host collection remains enabled. When runtime collection is disabled, `host --standalone`
+writes the identity fields and network header before the host data; runtime-specific
+software sections are omitted. This flag also skips runtime collection for non-container workloads.
+Disabling reports does not disable collection, and Slurm job/step accounting in `slurm-job.toml`
+is unaffected.
+
+<Anchor id="rank-mapping" />
+
+### Rank mapping
+
+CloudAI records each task's hostname, Slurm node ID, and rank before the workload starts.
+The separate `srun` uses the workload image when one is configured and writes
+`mapping-stdout.txt` and `mapping-stderr.txt` in the test execution directory.
+These files describe rank placement; collecting them does not establish the placement.
+In single-sbatch mode, mapping runs once and writes to the scenario root.
+
+Mapping is enabled by default, independently of report generation. To avoid the extra
+launch when placement diagnostics are not needed, set:
+
+```toml
+[global_env_vars]
+ENABLE_RANK_MAPPING = "0"
+```
+
+The same system/test precedence and `"1"`/ `"0"` settings described for metadata apply.
+
+<Anchor id="vboost" />
+
+### VBoost
+
+To request GPU VBoost before a workload, set this in the test TOML:
+
+```toml
+[extra_env_vars]
+ENABLE_VBOOST = "1"
+```
+
+Unlike metadata and rank mapping, VBoost is disabled when the flag is absent.
+Use system `[global_env_vars]` to enable it by default for tests; test values take precedence.
+
+CloudAI launches `sudo nvidia-smi boost-slider --vboost 1` on the compute hosts,
+outside the workload container. The nodes must support this command and allow it through
+non-interactive `sudo`. Output goes to `vboost.out` and `vboost.err` in the test execution directory.
+CloudAI does not issue a reset command after the workload.
+
+For Megatron Bridge, an explicitly configured `cmd_args.enable_vboost` takes precedence over
+the environment variable; see [Megatron Bridge](/workloads/megatron-bridge).
