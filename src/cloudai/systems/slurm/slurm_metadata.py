@@ -137,7 +137,7 @@ class MetadataNetwork(BaseModel):
     network_name: str
     mofed_version: str
     doca_host_version: str = "null"
-    libfabric_version: str
+    libfabric_version: str = "null"
 
 
 class MetadataNCCL(BaseModel):
@@ -163,8 +163,8 @@ class SlurmSystemMetadata(BaseModel):
 
     user: str
     system: MetadataSystem
-    mpi: MetadataMPI
-    cuda: MetadataCUDA
+    mpi: MetadataMPI | None = None
+    cuda: MetadataCUDA | None = None
     network: MetadataNetwork
-    nccl: MetadataNCCL
+    nccl: MetadataNCCL | None = None
     slurm: MetadataSlurm

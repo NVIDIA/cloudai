@@ -286,6 +286,7 @@ def test_default_container_mounts_with_uninstalled_git_repo(strategy_fixture: Sl
 
 
 def test_ranks_mapping_cmd(strategy_fixture: SlurmCommandGenStrategy):
+    strategy_fixture.test_run.test.extra_env_vars["ENABLE_RANK_MAPPING"] = "1"
     expected_command = (
         f"srun --export=ALL --mpi={strategy_fixture.system.mpi} -N{strategy_fixture.test_run.num_nodes} "
         f"--output={strategy_fixture.test_run.output_path.absolute()}/mapping-stdout.txt "
@@ -296,6 +297,39 @@ def test_ranks_mapping_cmd(strategy_fixture: SlurmCommandGenStrategy):
 
     result = strategy_fixture._ranks_mapping_cmd()
     assert result == expected_command
+
+
+@pytest.mark.parametrize("value", [None, "0", "true", "1"])
+def test_mapping_collection_flag(strategy_fixture: SlurmCommandGenStrategy, value: str | None):
+    if value is not None:
+        strategy_fixture.test_run.test.extra_env_vars["ENABLE_RANK_MAPPING"] = value
+    assert bool(strategy_fixture._ranks_mapping_cmd()) == (value in (None, "1"))
+
+
+@pytest.mark.parametrize("runtime", [None, False, True])
+@pytest.mark.parametrize("container", [False, True])
+def test_metadata_collection_flags(strategy_fixture: SlurmCommandGenStrategy, runtime: bool | None, container: bool):
+    if runtime is not None:
+        strategy_fixture.test_run.test.extra_env_vars["ENABLE_RUNTIME_METADATA"] = str(int(runtime))
+    runtime = runtime is not False
+    with patch.object(strategy_fixture, "image_path", return_value=Path("/image.sqsh") if container else None):
+        command = strategy_fixture._metadata_cmd()
+    assert command
+    assert (strategy_fixture.test_run.output_path / "metadata").exists()
+    if not container:
+        mode = "" if runtime else " host --standalone"
+        assert command.endswith(f"slurm-metadata.sh{mode}")
+    else:
+        assert ("--container-image=" in command) == runtime
+        assert ("--open-mode=append" in command) == runtime
+        assert ("--standalone" in command) == (not runtime)
+        assert command.endswith("slurm-metadata.sh host" if runtime else "slurm-metadata.sh host --standalone")
+
+
+def test_collector_env_precedence(strategy_fixture: SlurmCommandGenStrategy):
+    strategy_fixture.system.global_env_vars["ENABLE_RANK_MAPPING"] = "1"
+    strategy_fixture.test_run.test.extra_env_vars["ENABLE_RANK_MAPPING"] = "0"
+    assert strategy_fixture._ranks_mapping_cmd() == ""
 
 
 def test_nccl_topo_mount(strategy_fixture: SlurmCommandGenStrategy):

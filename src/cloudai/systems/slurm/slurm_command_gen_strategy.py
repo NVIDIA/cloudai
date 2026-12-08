@@ -300,6 +300,8 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         return batch_script_content
 
     def _ranks_mapping_cmd(self) -> str:
+        if self.final_env_vars.get("ENABLE_RANK_MAPPING", "1") != "1":
+            return ""
         return " ".join(
             [
                 *self.gen_srun_prefix(),
@@ -312,6 +314,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         )
 
     def _metadata_cmd(self) -> str:
+        runtime = self.final_env_vars.get("ENABLE_RUNTIME_METADATA", "1") == "1"
         (self.test_run.output_path.absolute() / "metadata").mkdir(parents=True, exist_ok=True)
         num_nodes, _ = self.get_cached_nodes_spec()
         metadata_script_path = self.system.install_path.absolute()
@@ -337,7 +340,8 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
 
         image_path = self.image_path()
         if not image_path:
-            return " ".join([*metadata_srun_prefix, "bash", f"{metadata_script_path}/slurm-metadata.sh"])
+            mode = [] if runtime else ["host", "--standalone"]
+            return " ".join([*metadata_srun_prefix, "bash", f"{metadata_script_path}/slurm-metadata.sh", *mode])
 
         runtime_command_parts = [*metadata_srun_prefix, f"--container-image={image_path}"]
         mounts = self.container_mounts()
@@ -351,13 +355,14 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         host_command = " ".join(
             [
                 *metadata_srun_prefix,
-                "--open-mode=append",
+                *(["--open-mode=append"] if runtime else []),
                 "bash",
                 f"{metadata_script_path}/slurm-metadata.sh",
                 "host",
+                *([] if runtime else ["--standalone"]),
             ]
         )
-        return "\n".join([runtime_command, host_command])
+        return "\n".join([runtime_command, host_command]) if runtime else host_command
 
     def _enable_vboost_cmd(self) -> str:
         num_nodes, _ = self.system.get_nodes_by_spec(self.test_run.nnodes, self.test_run.nodes)

@@ -31,6 +31,7 @@ from cloudai.core import CommandGenStrategy, Registry, Reporter, System
 from cloudai.handlers import generate_reports
 from cloudai.models.scenario import ReportConfig, TestRunDetails
 from cloudai.report_generator.dse_report import build_dse_summaries
+from cloudai.report_generator.util import load_system_metadata
 from cloudai.reporter import (
     DSEReporter,
     JUnitReporter,
@@ -547,6 +548,22 @@ def _write_slurm_system_metadata(step_dir: Path, slurm_metadata: SlurmSystemMeta
         toml.dump(slurm_metadata.model_dump(), f)
 
 
+def test_load_host_only_metadata(tmp_path: Path, slurm_metadata: SlurmSystemMetadata):
+    data = slurm_metadata.model_dump()
+    for section in ("mpi", "cuda", "nccl"):
+        del data[section]
+    del data["network"]["libfabric_version"]
+    metadata_dir = tmp_path / "metadata"
+    metadata_dir.mkdir()
+    with (metadata_dir / "node-0.toml").open("w") as f:
+        toml.dump(data, f)
+    loaded = load_system_metadata(tmp_path, tmp_path)
+    assert loaded is not None
+    assert loaded.slurm == slurm_metadata.slurm
+    assert loaded.system == slurm_metadata.system
+    assert loaded.mpi is None
+
+
 def _create_dse_iteration(
     case: TestRun,
     iteration: int,
@@ -580,11 +597,15 @@ def _create_dse_iteration(
                 toml.dump(TestRunDetails.from_test_run(step_tr, "", "").model_dump(mode="json"), dump_file)
 
 
+@pytest.mark.parametrize("host_only", [False, True])
 def test_dse_reporter(
     slurm_system: SlurmSystem,
     slurm_metadata: SlurmSystemMetadata,
+    host_only: bool,
 ) -> None:
     slurm_metadata.system.gpu_arch_type = "NVIDIA H100 80GB HBM3"
+    if host_only:
+        slurm_metadata.mpi = slurm_metadata.cuda = slurm_metadata.nccl = None
 
     dse_case = TestRun(
         name="dse-case",
