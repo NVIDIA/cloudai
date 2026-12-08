@@ -110,60 +110,47 @@ See [Agent and search settings](/reference/agents) for metric failure behavior.
 
 ## Prepare an S3 upload
 
-Override `S3UploadReporter.prepare_upload` to authorize a destination or obtain temporary credentials before
-the first S3 request of the [`s3` report](/automation/publish#uploading-results-to-object-storage). Its
-`S3UploadRequest` contains the destination settings and the complete key prefix, including system, experiment
-owner, and results-directory names. These labels come from configuration, `experiment.json`, and the local
-account, and are not validated: they do not establish caller identity.
+The `s3` report uploads the scenario results directory to an S3-compatible bucket after all other reports are
+generated. It is disabled by default; enable it in the test scenario or the system TOML:
 
-Return `PreparedS3Upload` with the store and approved prefix for both tree and tarball uploads, or `None` to
-skip. Leading and trailing slashes of the prefix are dropped before file paths are appended, so approve a
-prefix that does not start with `/`. CloudAI uses the returned store as is and sends no request of its own
-before uploading. Exceptions reach the ordinary report error handler without falling back to default
-credentials.
+```toml
+[reports]
+s3 = { enable = true, bucket = "my-bucket", prefix = "cloudai/runs" }
+```
 
-An extension maintained outside CloudAI registers in its own entry script before starting the CLI;
-`update_scenario_report` replaces the built-in `s3` reporter:
+`CLOUDAI_S3_BUCKET`, `CLOUDAI_S3_PREFIX`, and `CLOUDAI_S3_ENDPOINT_URL` set `bucket`, `prefix`, and
+`endpoint_url` when TOML omits them. Credentials come from boto3's standard chain. For the full reference, see
+[Uploading Results to Object Storage](/automation/publish#uploading-results-to-object-storage).
+
+<Anchor id="advanced-authorize-uploads-from-code" />
+
+### Advanced: authorize uploads from code
+
+To obtain temporary credentials or have a service approve the destination, override `prepare_upload`. Its
+`S3UploadRequest` holds the configured `bucket`, `region`, and `endpoint_url`, and the full `key_prefix`
+(`<prefix>/<system-name>/<username>/<results-directory>`). Return the store and key prefix to use, or `None` to
+skip the upload. Leading and trailing slashes of the returned prefix are dropped before file paths are
+appended. Replace the built-in reporter in your own entry script before starting the CLI:
 
 ```python
-from company_uploads import authorize_upload
 from cloudai.cli import main
-from cloudai.core import (
-    PreparedS3Upload,
-    Registry,
-    S3ObjectStore,
-    S3UploadConfig,
-    S3UploadReporter,
-    S3UploadRequest,
-)
+from cloudai.core import PreparedS3Upload, Registry, S3ObjectStore, S3UploadConfig, S3UploadReporter, S3UploadRequest
+from company_uploads import authorize_upload
+
 
 class CompanyS3Reporter(S3UploadReporter):
     def prepare_upload(self, request: S3UploadRequest) -> PreparedS3Upload:
         grant = authorize_upload(request.bucket, request.key_prefix)
-        return PreparedS3Upload(
-            store=S3ObjectStore(
-                bucket=grant.bucket,
-                client=grant.client,
-            ),
-            key_prefix=grant.key_prefix,
-        )
+        store = S3ObjectStore(bucket=grant.bucket, client=grant.client)
+        return PreparedS3Upload(store=store, key_prefix=grant.key_prefix)
+
 
 Registry().update_scenario_report("s3", CompanyS3Reporter, S3UploadConfig())
 main()
 ```
 
-Enable the report in the scenario as for the built-in reporter. For extension options, register a subclass
-of `S3UploadConfig`, as described for `ReportConfig` above.
-
-The default hook uses boto3's standard credential chain and skips an unset or missing bucket. An extension
-can supply the bucket and pass a preconfigured client to `S3ObjectStore`, keeping credentials out of report
-configuration and process-wide AWS settings. The client carries its own endpoint and region; a store created
-without a client uses the standard credential chain.
-
-The hook runs once each time the report is generated, including `generate-report` and `dry-run`. Uploads
-call the store's `upload_file` from up to `upload_concurrency` threads. To learn the outcome, capture the
-`UploadStats` returned by the store's `upload_directory` and the boolean returned by `upload_tarball`.
-
-Extensions own credential lifetime and renewal: static temporary credentials do not refresh automatically
-and must outlive the tree upload, tarball creation, and tarball upload. Keep credentials in the client and
-sanitize authorization errors, since report configuration and exceptions may be logged.
+The override runs once each time the report is generated, including during `generate-report` and `dry-run`,
+and replaces the default check that the bucket is set and exists. The credentials it obtains must stay valid
+until the tree and tarball uploads finish. If it raises, the report fails with a warning and nothing is
+uploaded. The system and user names in `key_prefix` are unverified labels, not the caller's identity. For
+extension options, register a subclass of `S3UploadConfig`.
