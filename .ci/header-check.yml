@@ -13,6 +13,8 @@ general:
     # The checker fails on any file it has no rule for, so this must be an
     # explicit exclusion rather than simply absent from the include list.
     - "Jenkinsfile(\\..+)?$"
+    # CI image recipes, same as the Jenkins pipeline definitions above.
+    - "Dockerfile(\\..+)?$"
 
 apache-2.0:
   validate-spdx-license: true

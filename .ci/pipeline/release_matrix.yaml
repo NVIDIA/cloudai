@@ -1,0 +1,343 @@
+# CloudAI Release pipeline - release scans (ci-demo), run by the cloudai-release job.
+#
+# pipeline-scm checks this repository out at sha1 for the pipeline definition
+# only. The release being scanned is CLOUDAI_SHA, cloned into
+# ${WORKSPACE}/CLOUDAI by the Checkout step.
+#
+# Named by the conf_file build parameter in .ci/proj_jjb.yaml.
+---
+job: cloudai-release
+
+failFast: false
+timeout_minutes: 60
+
+env:
+  MAIL_FROM: 'jenkins-hpcx@nvidia.com'
+  # Recipient when nobody triggered the run by hand (webhook / timer).
+  MAIL_TO_DEFAULT: 'cloudai_admins@nvidia.com'
+
+kubernetes:
+  cloud: il-ipp-blossom-prod
+  namespace: hpcx
+  nodeSelector: 'kubernetes.io/arch=amd64'
+  # Container resources are set per image (requests/limits on each
+  # runs_on_dockers entry below) - HPCINFRA-4329.
+
+# Registry coords for the locally-built antivirus container (see
+# runs_on_dockers below). Same harbor namespace HPCX_PLUS_BUILD pushes to
+# on the hpcx-01 Jenkins instance.
+registry_host: nbu-harbor.gtm.nvidia.com
+registry_path: /hpcx/cloudai
+registry_auth: hpcx_harbor_credentials
+
+volumes:
+  # /hpc/noarch/CI is world-writable scratch on the same NFS export as
+  # /hpc/noarch/CloudAI. The CloudAI dir itself is 0755 swx-jenkins:swx-jenkins
+  # and NFSv3 root_squash blocks root in the container from writing there;
+  # /hpc/noarch/CI is 0777 so we can stage release tarballs from a root pod.
+  - {mountPath: /hpc/noarch/CI, hostPath: /hpc/noarch/CI}
+  # Antivirus scanner deps: the scanner script, its audit log path (the
+  # script appends to it), and swx-jenkins's home, because the AV server
+  # only accepts swx-jenkins.
+  - {mountPath: /auto/GLIT/SCRIPTS/HELPERS, hostPath: /auto/GLIT/SCRIPTS/HELPERS}
+  - {mountPath: /auto/BACKUP/logs_of_LOGS, hostPath: /auto/BACKUP/logs_of_LOGS}
+  - {mountPath: /var/home/swx-jenkins, hostPath: /labhome/swx-jenkins}
+
+runs_on_dockers:
+  # Per-image requests/limits derived from build #8 sampler data (kubectl
+  # top + in-pod ps RSS, full ~58-min run; sampler branch not merged).
+  # Requests ~= observed average (keeps namespace-quota footprint small);
+  # limits generous (~2-3x peak) since they only cap throttling/OOM and
+  # don't affect scheduling. antivirus postdates the sampling run and is
+  # estimated (wget + tar + remote ssh scan). HPCINFRA-4329.
+  - url: 'harbor.mellanox.com/toolbox/header_check:0.0.65'
+    name: 'header_check'
+    tag: '0.0.65'
+    arch: 'x86_64'
+    requests: '{memory: 128Mi, cpu: 100m}'
+    limits: '{memory: 512Mi, cpu: 1000m}'
+  - url: 'harbor.mellanox.com/toolbox/secret_scan:0.0.31'
+    name: 'secret_scan'
+    tag: '0.0.31'
+    arch: 'x86_64'
+    requests: '{memory: 128Mi, cpu: 500m}'
+    # The workspace is an in-memory emptyDir, so the unpacked cloudaix
+    # stash and the cloudai clone (~200MB) count against this limit on top
+    # of trufflehog, whose worker pool grows with the node's CPU count.
+    # 512Mi got trufflehog OOM-killed. HPCINFRA-5232.
+    limits: '{memory: 1Gi, cpu: 3000m}'
+  - url: 'harbor.mellanox.com/hpcx/blackduck:0.3'
+    name: 'blackduck_scan'
+    tag: '0.3'
+    arch: 'x86_64'
+    requests: '{memory: 1Gi, cpu: 250m}'
+    limits: '{memory: 4Gi, cpu: 2000m}'
+  - url: 'harbor.mellanox.com/hpcx/x86_64/coverity_2023:until_2028'
+    name: 'coverity_scan'
+    tag: 'base'
+    arch: 'x86_64'
+    requests: '{memory: 1Gi, cpu: 1000m}'
+    limits: '{memory: 4Gi, cpu: 4000m}'
+  - url: 'ghcr.io/astral-sh/uv:debian'
+    name: 'uv'
+    tag: 'debian'
+    arch: 'x86_64'
+    requests: '{memory: 1Gi, cpu: 1000m}'
+    limits: '{memory: 4Gi, cpu: 3000m}'
+  # Dedicated container for the antivirus stage. Built locally from
+  # .ci/dockerfiles/Dockerfile.antivirus so the AV step doesn't share
+  # the coverity image. The container still runs as root (ci-demo's
+  # default — that's what keeps Jenkins's durable-task launcher
+  # writable); the step itself drops to swx-jenkins via setpriv when
+  # it invokes the scanner.
+  - file: '.ci/dockerfiles/Dockerfile.antivirus'
+    name: 'antivirus'
+    uri: 'x86_64/antivirus'
+    tag: 'base'
+    arch: 'x86_64'
+    requests: '{memory: 128Mi, cpu: 100m}'
+    limits: '{memory: 1Gi, cpu: 1000m}'
+
+credentials:
+  - {credentialsId: 'cloudai-blackduck-token', usernameVariable: 'BD_USER', passwordVariable: 'BLACKDUCK_TOKEN'}
+
+
+steps:
+  - name: Checkout
+    containerSelector:
+      - '{name:"header_check"}'
+      - '{name:"secret_scan"}'
+      - '{name:"blackduck_scan"}'
+      - '{name:"coverity_scan"}'
+      - '{name:"uv"}'
+    run: |
+      set -eEx
+      set -o pipefail
+      git clone https://github.com/NVIDIA/cloudai.git ${WORKSPACE}/CLOUDAI
+      cd ${WORKSPACE}/CLOUDAI
+      git checkout ${CLOUDAI_SHA}
+
+  - name: Check copyrights
+    containerSelector: '{name:"header_check"}'
+    run: |
+      set -eEx
+      set -o pipefail
+
+      # --since limits the check to files touched in the current calendar
+      # year. Without it (e.g. --path on the repo root) the tool walks every
+      # file and demands the current year in its copyright line, which forces
+      # a 150+ file rebump every January even for files nobody touched. The
+      # policy we owe is "files modified this year must declare this year" -
+      # which is exactly what --since enforces. Files untouched this year
+      # keep whatever years their header already lists.
+      /opt/nvidia/header_check.py \
+        --config ${WORKSPACE}/CLOUDAI/.ci/header-check.yml \
+        --since "$(date +%Y)-01-01" \
+        --git-repo ${WORKSPACE}/CLOUDAI \
+        2>&1 | tee ${WORKSPACE}/header_check.log
+
+    archiveArtifacts: 'header_check.log'
+
+  - name: Blackduck scan
+    containerSelector: '{name:"blackduck_scan"}'
+    credentialsId: 'cloudai-blackduck-token'
+    run: |
+      set -eEx
+      set -o pipefail
+
+      # Roll all vX.Y.* tags (incl. RC / pre-release suffixes) up under
+      # one Blackduck PROJECT_VERSION (vX.Y.beta) so each release cycle
+      # stays on a single record. Strip optional leading 'v' so manual
+      # 'v1.6.0' and webhook-delivered '1.6.0' map to the same label.
+      # Non-semver inputs ('v1.6.beta', 'main') pass through; an empty
+      # CLOUDAI_VERSION (branch builds) falls back to the git ref so
+      # run_bd_scan.sh has something to label the scan with.
+      ver="${CLOUDAI_VERSION#v}"
+      if [[ "${ver}" =~ ^([0-9]+\.[0-9]+)\.[0-9]+ ]]; then
+        bd_project_version="v${BASH_REMATCH[1]}.beta"
+      else
+        bd_project_version="${CLOUDAI_VERSION:-${CLOUDAI_SHA:-main}}"
+      fi
+
+      export BLACKDUCK_TOKEN=$BLACKDUCK_TOKEN
+      export SPRING_APPLICATION_JSON='{"blackduck.url":"https://blackduck.mellanox.com/","blackduck.api.token":"'$BLACKDUCK_TOKEN'"}'
+      export PROJECT_NAME=CloudAI
+      export PROJECT_VERSION="${bd_project_version}"
+      export PROJECT_SRC_PATH=${WORKSPACE}/CLOUDAI
+
+      cd ${WORKSPACE}/CLOUDAI
+      source /blackduck_reports/venv/bin/activate
+      /blackduck_reports/venv/bin/python -m pip install --no-cache-dir '.[dev]'
+
+      # mark the project as managed so Blackduck correctly recognizes it
+      python -c 'import sys, toml; data=toml.load(open(sys.argv[1])); data.setdefault("tool",{}).setdefault("uv",{}); data["tool"]["uv"]["managed"]=True; toml.dump(data,open(sys.argv[1],"w"))' pyproject.toml
+
+      # scan
+      cd /blackduck
+      ./run_bd_scan.sh
+
+      # prepare artifacts
+      mkdir -p ${WORKSPACE}/blackduck
+      cp -r /blackduck/log ${WORKSPACE}/blackduck/
+
+      # report
+      cd /blackduck_reports
+      venv/bin/python ./entrypoint.py -o /blackduck/ -r "version,scans,components,vulnerabilities,source" -u -p CloudAI -v "${bd_project_version}"
+
+      cp -r /blackduck_reports/output ${WORKSPACE}/blackduck/
+
+    archiveArtifacts: 'blackduck/**'
+
+  - name: Secret scan
+    containerSelector: '{name:"secret_scan"}'
+    run: |
+      set -eEx
+      set -o pipefail
+
+      /opt/nvidia/secret_scan.py \
+        --path . \
+        --git-repo ${WORKSPACE}/CLOUDAI \
+        2>&1 | tee ${WORKSPACE}/secret_scan.log
+
+    archiveArtifacts: 'secret_scan.log'
+
+  - name: Coverity scan
+    containerSelector: '{name:"coverity_scan"}'
+    run: |
+      set -eEx
+      set -o pipefail
+
+      cov-capture --project-dir ${WORKSPACE}/CLOUDAI --dir ${WORKSPACE}/coverity-scan
+      cov-analyze --dir ${WORKSPACE}/coverity-scan --all-security --aggressiveness-level high
+      cov-format-errors --dir ${WORKSPACE}/coverity-scan --text-output-style oneline
+
+    archiveArtifacts: 'coverity-scan/'
+
+  - name: Coverage
+    containerSelector: '{name:"uv"}'
+    run: |
+      set -eEx
+      set -o pipefail
+
+      cd ${WORKSPACE}/CLOUDAI
+      uv sync --locked --extra dev
+      # Run all tests except the ones that fail when running as root
+      uv run python -m pytest --cov -k "not test_not_writable and not test_parent_wo_access"
+      # Run the root-sensitive tests separately (expected to fail as root, so invert exit code)
+      expect_pytest_failure() {
+        test_name="$1"
+
+        if uv run python -m pytest --cov --cov-append -k "${test_name}"; then
+          echo "Expected failure did not occur for ${test_name}"
+          exit 1
+        else
+          rc=$?
+          if [ "${rc}" -ne 1 ]; then
+            echo "Unexpected pytest exit code for ${test_name}: ${rc}"
+            exit "${rc}"
+          fi
+          echo "EXPECTED FAILURE (${test_name}, running as root) - PASSED"
+        fi
+      }
+
+      expect_pytest_failure "test_parent_wo_access"
+      expect_pytest_failure "test_not_writable"
+      uv run coverage report 2>&1 | tee ${WORKSPACE}/coverage.log
+
+    archiveArtifacts: 'coverage.log'
+
+  # Release-only: pull the published GitHub tarball onto NFS and scan it.
+  # Non-release builds exit 0 at the gate. Staged under /hpc/noarch/CI
+  # (world-writable scratch) because /hpc/noarch/CloudAI is 0755
+  # swx-jenkins:swx-jenkins and NFS root_squash blocks the root-owned
+  # download. The scan itself runs as swx-jenkins (uid 6213) via setpriv
+  # so it can read its own ssh key on the NFS home - root would get
+  # squashed to nfsnobody and fail the 0700 owner check.
+  # swx-jenkins is pre-baked into the antivirus image's /etc/passwd
+  # (Dockerfile.antivirus) so ssh's getpwuid(6213) resolves without a
+  # runtime shim. setpriv rather than `sudo -u` because the image has no
+  # sudo.
+  - name: Antivirus scan
+    containerSelector: '{name:"antivirus"}'
+    run: |
+      set -eEx
+      set -o pipefail
+
+      if [[ ! "${CLOUDAI_SHA}" =~ ^v[0-9]+\.[0-9]+\. ]]; then
+        echo "${CLOUDAI_SHA} is not a release tag, skipping antivirus scan"
+        exit 0
+      fi
+
+      stage=/hpc/noarch/CI/cloudai-antivirus
+      mkdir -p ${stage}
+      tar_name=${CLOUDAI_SHA}.tar.gz
+      wget -O ${stage}/${tar_name} \
+        https://github.com/NVIDIA/cloudai/archive/refs/tags/${tar_name}
+      # --no-same-owner: NFS root_squash maps container-root to nfsnobody,
+      # so tar's default chown-to-recorded-uid(0) fails. Skip ownership
+      # preserve.
+      cd ${stage} && tar --no-same-owner -xzf ${tar_name}
+      target=${stage}/cloudai-${CLOUDAI_SHA:1}
+
+      mkdir -p ${WORKSPACE}/logs
+      log=${WORKSPACE}/logs/antivirus_$(basename ${target}).log
+      HOME=/var/home/swx-jenkins setpriv \
+        --reuid=6213 --regid=101 --clear-groups -- \
+        /auto/GLIT/SCRIPTS/HELPERS/antivirus-scan.sh "${target}" 2>&1 | tee "${log}"
+
+      # Scanner prints a dotted-aligned report; "clean" means this exact line
+      # is present. Anything else (non-zero count, line missing because the
+      # scanner errored out before reaching it) means the scan failed.
+      if ! grep -F 'Possibly Infected:.............     0' "${log}" >/dev/null; then
+        echo "antivirus: ${target} is not clean - see ${log}"
+        exit 1
+      fi
+      echo "antivirus: ${target} is clean"
+
+    archiveArtifacts: 'logs/antivirus_*.log'
+
+# Runs in ci-demo's `finally` - fires on success and failure alike. Same
+# notification the hpcx-build pipelines send (build_pointers_matrix.yml,
+# build_dlfw_matrix.yml). Recipient: the MAIL_TO job param when set;
+# otherwise whoever triggered the run; webhook and timer runs (no user
+# cause) fall back to MAIL_TO_DEFAULT.
+# getBuildCauses() is sandbox-whitelisted RunWrapper API (no rawBuild, no
+# script approval). env.pipeline_status is ci-demo's own flag, set before the
+# finally block - currentBuild.result can still be null there mid-run.
+pipeline_stop:
+  shell: action
+  module: groovy
+  run: |
+    // HTML-escape everything interpolated into the mail body: CLOUDAI_SHA /
+    // CLOUDAI_VERSION arrive from the webhook and are attacker-influencable.
+    def esc = { v -> v == null ? '' : v.toString().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;') }
+    def jobStatus = env.pipeline_status ?: (currentBuild.result ?: 'SUCCESS')
+    def causes = currentBuild.getBuildCauses('hudson.model.Cause$UserIdCause')
+    def userId = causes ? causes[0].userId : null
+    // The SSO realm reports userId as the full mail address already;
+    // only bare usernames need the domain appended.
+    def runnerMail = userId ? (userId.contains('@') ? userId : "${userId}@nvidia.com") : null
+    def recipient = params.MAIL_TO ?: (runnerMail ?: env.MAIL_TO_DEFAULT)
+    if (recipient) {
+      // ci-demo evaluates this block with no exception guard, inside the
+      // finally - a mail() error here must not replace the pipeline's result.
+      try {
+        mail(
+          from: env.MAIL_FROM,
+          to: recipient,
+          subject: "CloudAI pipeline '[${env.BUILD_NUMBER}]' - ${jobStatus}",
+          mimeType: 'text/html',
+          body: """
+              Started by: <b>${esc(userId ?: 'webhook/schedule')}</b><br/>
+              Status: <span style="color: ${jobStatus == 'SUCCESS' ? 'green' : 'red'};"><b>${esc(jobStatus)}</b></span><br/>
+              Build URL: <a href="${esc(env.BUILD_URL)}">#${esc(env.BUILD_NUMBER)}</a><br/>
+              CloudAI ref: <b>${esc(env.CLOUDAI_SHA) ?: 'n/a'}</b><br/>
+              CloudAI version: <b>${esc(env.CLOUDAI_VERSION) ?: 'n/a'}</b><br/>
+          """
+        )
+      } catch (e) {
+        // No recipient / exception detail: both can leak addresses or SMTP
+        // internals into the CI log. Delivery is best-effort.
+        echo "WARNING: result mail delivery failed"
+      }
+    }
