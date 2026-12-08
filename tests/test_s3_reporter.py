@@ -122,7 +122,6 @@ class TestS3UploadReporter:
             S3UploadConfig(enable=True, **kwargs),
         )
 
-    # Only the report dispatcher gates on `enable`; generate() itself does not.
     @pytest.mark.parametrize("enabled", [True, False])
     def test_uploads_tree(self, slurm_system: SlurmSystem, results_dir: Path, enabled: bool) -> None:
         with (
