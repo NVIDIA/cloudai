@@ -16,6 +16,7 @@
 
 import copy
 import csv
+import os
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -122,6 +123,22 @@ def test_create_tarball_failure_leaves_no_tarball(
         reporter.create_tarball(results_dir)
 
     assert not list(tmp_path.glob("results.tgz*"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses filesystem permissions")
+def test_create_tarball_keeps_archive_it_cannot_open(tmp_path: Path, slurm_system: SlurmSystem) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    reporter.create_tarball(results_dir)
+    tarball_path = tmp_path / "results.tgz"
+    archive = tarball_path.read_bytes()
+    tarball_path.chmod(0o444)
+
+    with pytest.raises(PermissionError):
+        reporter.create_tarball(results_dir)
+
+    assert tarball_path.read_bytes() == archive
 
 
 def test_create_tarball_rebuild_keeps_permissions(tmp_path: Path, slurm_system: SlurmSystem) -> None:
