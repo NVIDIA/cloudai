@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import builtins
+import copy
 import csv
 import errno
 import fcntl
@@ -25,11 +26,14 @@ import io
 import json
 import math
 import os
+import pickle
 import shutil
 import stat
 import subprocess
 import sys
+import threading
 from ast import literal_eval
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -223,6 +227,29 @@ def test_first_row_establishes_fixed_schema(tmp_path: Path) -> None:
         resumed.append(step=2, action={"x": 2}, reward=2.0, observation={"metric": 2.0}, logging={"power": 600})
     assert {path: path.read_bytes() for path in paths} == committed
     assert len(resumed) == 1
+
+    with pytest.raises(ValueError):
+        resumed.append(step=2, action={"y": 2}, reward=2.0, observation={"metric": 2.0})
+    assert {path: path.read_bytes() for path in paths} == committed
+    assert resumed.append(step=1, action={"x": 1}, reward=1.0, observation=[1.0])["action.x"] == 1
+    resumed.append(step=2, action={"x": 2}, reward=2.0, observation={"renamed": 2.0})
+    assert [record["action"] for record in resumed.records()] == [{"x": 1}, {"x": 2}]
+    heterogeneous = tmp_path / "heterogeneous"
+    heterogeneous.mkdir()
+    with (heterogeneous / "trajectory.csv").open("w", newline="") as handle:
+        rows = csv.writer(handle)
+        rows.writerow(["step", "action", "reward", "observation"])
+        rows.writerow([1, {"x": 1}, 1, [1]])
+        rows.writerow([2, {"y": 2}, 2, [2]])
+    adopted = Trajectory(iteration_dir=heterogeneous, mode="adopt")
+    assert [record["action"] for record in adopted.records()] == [{"x": 1}, {"y": 2}]
+    del adopted
+    gc.collect()
+    mixed = Trajectory(iteration_dir=heterogeneous, mode="resume")
+    mixed.append(step=3, action={"z": 3}, reward=3.0, observation=[])
+    assert mixed.records()[-1]["action"] == {"z": 3}
+    with pytest.raises(ValueError):
+        mixed.append(step=4, action={"different": 4}, reward=4.0, observation=[])
 
 
 def test_flattening_rejects_duplicate_columns(tmp_path: Path) -> None:
@@ -1385,8 +1412,13 @@ def test_review_snapshot_refusal_precedes_publication_and_allows_retry(
         trajectory.append(step=1, action={"x": 1}, reward=1, observation=[], env_params={"label": "001"})
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
 
+    record_type = trajectory_module.TrajectoryRecord
+
     def refuse_snapshot(*args, **kwargs):
-        raise TypeError("snapshot refused")
+        row = kwargs.get("row", args[3] if len(args) > 3 else None)
+        if row is None:
+            raise TypeError("snapshot refused")
+        return record_type(*args, **kwargs)
 
     with monkeypatch.context() as boundary:
         boundary.setattr(trajectory_module, "TrajectoryRecord", refuse_snapshot)
@@ -1478,7 +1510,13 @@ class RecordingFaults:
     def open_descriptor(self, *args, **kwargs):
         if self.state["armed"] and self.state["fault"] == "memory-query":
             raise AssertionError("memory query accessed filesystem")
-        return self.original_descriptor_open(*args, **kwargs)
+        descriptor = self.original_descriptor_open(*args, **kwargs)
+        if len(args) > 1 and args[1] & os.O_EXCL:
+            observed = self.original_fstat(descriptor)
+            self.state.setdefault("created_modes", []).append(
+                (Path(os.fsdecode(args[0])), stat.S_IMODE(observed.st_mode))
+            )
+        return descriptor
 
     def make_directory(self, *args, **kwargs):
         if self.state["armed"] and self.state["fault"] == "memory-query":
@@ -2149,7 +2187,7 @@ def test_failed_activation_never_adopts_another_boundary(tmp_path: Path, recordi
     )
 
 
-@pytest.mark.parametrize("refusal", ["core-overlap", "payload", "nul", "snapshot"])
+@pytest.mark.parametrize("refusal", ["core-overlap", "payload", "nul", "snapshot", "nul-header"])
 def test_first_append_refusals_leave_the_location_available(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
@@ -2159,9 +2197,16 @@ def test_first_append_refusals_leave_the_location_available(
     values: dict[str, Any] = (
         {"action.extra": 1} if refusal == "core-overlap" else {"label": "A\x00B" if refusal == "nul" else "A"}
     )
+    if refusal == "nul-header":
+        values = {"note\x00": "ok"}
+
+    record_type = trajectory_module.TrajectoryRecord
 
     def refuse_snapshot(*args, **kwargs):
-        raise TypeError("snapshot refused")
+        row = kwargs.get("row", args[3] if len(args) > 3 else None)
+        if row is None:
+            raise TypeError("snapshot refused")
+        return record_type(*args, **kwargs)
 
     with monkeypatch.context() as boundary:
         if refusal == "snapshot":
@@ -2363,3 +2408,113 @@ def test_linked_histories_keep_the_owning_publication(
         finally:
             state.pop("evidence_condition")
         assert late_marker.read_bytes() == committed_marker
+
+    chain_directory = tmp_path / "chain"
+    middle = chain_directory / "middle"
+    final = chain_directory / "final"
+    selected_directory = chain_directory / "selected"
+    for location in [middle, final, selected_directory]:
+        location.mkdir(parents=True)
+    shutil.copyfile(writer.output_path, final / "renamed.csv")
+    shutil.copyfile(writer.metadata_path, middle / "metadata.csv")
+    middle_marker = middle / ".trajectory.commit.json"
+    middle_marker.write_bytes((directory / middle_marker.name).read_bytes())
+    (middle / "trajectory.csv").symlink_to("../final/renamed.csv")
+    selected = selected_directory / alias_name
+    selected.symlink_to("../middle/trajectory.csv")
+    (selected_directory / "metadata.csv").write_text("step,env_params.context\n1,selected\n2,selected\n")
+    chain_records = Trajectory.load(selected).records()
+    assert [dict(record) for record in chain_records] == visible
+    saved = middle_marker.read_bytes()
+    middle_marker.write_bytes(b"invalid")
+    with pytest.raises(trajectory_module.TrajectoryLoadError):
+        Trajectory.load(selected)
+    middle_marker.write_bytes(saved)
+    middle_marker.unlink()
+    unmarked = Trajectory.load(selected).records()
+    assert [record.step for record in unmarked] == [1, 2]
+    assert all(record["env_params"] == {"context": "selected"} for record in unmarked)
+    assert all(record.source == selected for record in unmarked)
+
+    first_link = tmp_path / "cycle-a.csv"
+    second_link = tmp_path / "cycle-b.csv"
+    first_link.symlink_to(second_link.name)
+    second_link.symlink_to(first_link.name)
+    with pytest.raises(trajectory_module.TrajectoryLoadError):
+        Trajectory.load(first_link)
+
+
+@pytest.mark.parametrize("mask", [0o027, 0o077])
+def test_publication_access_follows_data_and_preserves_shared_markers(
+    tmp_path: Path, mask: int, recording_faults
+) -> None:
+    creation = recording_faults("creation-mode", tmp_path, 1)
+    previous = os.umask(mask)
+    try:
+        directory = tmp_path / "new"
+        writer = Trajectory(iteration_dir=directory)
+        writer.append(step=1, action={}, reward=1.0, observation=[])
+        marker = directory / ".trajectory.commit.json"
+        expected = stat.S_IMODE(writer.output_path.stat().st_mode)
+        assert stat.S_IMODE(marker.stat().st_mode) == expected
+        marker.chmod(0o640)
+        writer.append(step=2, action={}, reward=2.0, observation=[])
+        assert stat.S_IMODE(marker.stat().st_mode) == 0o640
+        assert stat.S_IMODE((directory / ".trajectory.lock").stat().st_mode) == 0o600
+        for access in [0o640, 0o600]:
+            legacy = tmp_path / f"adopt-{access}"
+            legacy.mkdir()
+            core = legacy / "trajectory.csv"
+            core.write_text("step,action,reward,observation\n1,{},1,[]\n")
+            core.chmod(access)
+            adopted = Trajectory(iteration_dir=legacy, mode="adopt")
+            assert stat.S_IMODE(adopted.metadata_path.stat().st_mode) == access
+            assert stat.S_IMODE((legacy / marker.name).stat().st_mode) == access
+            assert stat.S_IMODE(core.stat().st_mode) == access
+            assert [record.step for record in adopted.records()] == [1]
+            observed = [mode for path, mode in creation.get("created_modes", []) if path.parent == legacy]
+            assert observed
+            assert all(mode & ~access == 0 for mode in observed)
+    finally:
+        os.umask(previous)
+
+
+def test_overlapping_append_refuses_without_blocking_other_serial_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = Trajectory(iteration_dir=tmp_path / "history")
+    writer.append(step=1, action={"x": 1}, reward=1.0, observation=[])
+    entered = threading.Event()
+    release = threading.Event()
+    original = io.open
+
+    def pause_core(file, mode="r", *args, **kwargs):
+        if file == writer.output_path and "a" in mode and not entered.is_set():
+            entered.set()
+            if not release.wait(10):
+                raise TimeoutError("owner append was not released")
+        return original(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(io, "open", pause_core)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        owner = pool.submit(writer.append, step=2, action={"x": 2}, reward=2.0, observation=[])
+        try:
+            assert entered.wait(10)
+            with pytest.raises(RuntimeError):
+                writer.append(step=2, action={"x": 2}, reward=2.0, observation=[])
+            other = Trajectory(iteration_dir=tmp_path / "independent")
+            other.append(step=1, action={}, reward=1.0, observation=[])
+            assert [record.step for record in other.records()] == [1]
+            for frame in [None, writer.dataframe]:
+                memory = Trajectory(iteration_dir=tmp_path / "memory", dataframe=frame)
+                for copied in [copy.deepcopy(memory), pickle.loads(pickle.dumps(memory))]:
+                    assert len(copied) == len(memory)
+                    assert copied.dataframe.equals(memory.dataframe)
+            assert not (tmp_path / "memory").exists()
+        finally:
+            release.set()
+        owner.result(timeout=10)
+    assert [record.step for record in Trajectory.load(tmp_path / "history").records()] == [1, 2]
+    assert writer.append(step=2, action={"x": 2}, reward=2.0, observation=[])["step"] == 2
+    writer.append(step=3, action={"x": 3}, reward=3.0, observation=[])
+    assert [record.step for record in Trajectory.load(tmp_path / "history").records()] == [1, 2, 3]

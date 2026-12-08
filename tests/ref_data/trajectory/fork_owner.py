@@ -45,7 +45,7 @@ def main():
                 rejected = False
             memory.append(step=1, action={}, reward=1.0, observation=[])
             result = {"child_write_rejected": rejected, "child_memory_rows": len(memory)}
-        except BaseException as error:
+        except Exception as error:
             result = {"worker_error": repr(error)}
         os.write(writing, json.dumps(result).encode())
         os.close(writing)

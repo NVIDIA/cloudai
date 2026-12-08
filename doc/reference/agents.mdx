@@ -156,7 +156,8 @@ loads as empty without that flag. Partial or corrupt histories still raise.
 and queries do not create files or acquire writer ownership. The first valid
 `append()` starts recording and acquires its exclusive writer. Invalid first
 appends leave history files untouched. Read-only `Trajectory.load()` remains
-available while that writer exists.
+available while that writer exists. Overlapping appends through one writer are
+refused.
 
 ```python
 from pathlib import Path
@@ -176,10 +177,16 @@ with TemporaryDirectory() as directory:
 | `"resume"` | Validates and continues committed history after its previous writer releases ownership. |
 | `"adopt"` | Validates markerless legacy history and establishes its commit boundary. |
 
+Resume and adoption preserve action fields when all recorded rows agree, without
+inventing observation names absent from the saved data.
+
 Each append writes the step to both CSVs, then marks it complete in
 `.trajectory.commit.json`. `Trajectory.load()` reads only complete steps; explicit
 resume discards unfinished writes. `metadata.csv` is created even when it
 contains only steps.
+
+New histories respect the process umask. Replacement markers retain their
+permissions; new adoption files use permission bits no broader than the existing CSVs.
 
 Crash recovery assumes an already durable output-directory path and a filesystem
 that honors file and directory synchronization.

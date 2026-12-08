@@ -16,6 +16,7 @@
 
 import copy
 import csv
+import os
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -735,3 +736,65 @@ def test_best_config_export_uses_shared_integrity_boundary(recorded_reader_repor
         with pytest.raises(trajectory_module.TrajectoryLoadError):
             reporter.report_best_dse_config()
     assert {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()} == original
+
+
+@pytest.mark.parametrize("empty", ["header-only", "uncommitted"])
+def test_best_config_export_skips_empty_committed_history_and_continues(
+    recorded_reader_report,
+    slurm_metadata,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    empty: str,
+) -> None:
+    reporter, directory = recorded_reader_report
+    source = directory / "trajectory.csv"
+    source.unlink()
+    sidecar = directory / "metadata.csv"
+    sidecar.unlink(missing_ok=True)
+    if empty == "header-only":
+        source.write_text("step,action,reward,observation\n")
+    else:
+        original = os.replace
+
+        def refuse_first_row(origin, destination):
+            if Path(destination).name == ".trajectory.commit.json" and source.exists():
+                raise OSError("publication interrupted")
+            return original(origin, destination)
+
+        writer = trajectory_module.Trajectory(iteration_dir=directory)
+        with monkeypatch.context() as boundary:
+            boundary.setattr(os, "replace", refuse_first_row)
+            with pytest.raises(OSError, match="publication interrupted"):
+                writer.append(step=1, action={}, reward=1.0, observation=[])
+    assert trajectory_module.Trajectory.load(directory).records() == ()
+    valid = copy.deepcopy(reporter.test_scenario.test_runs[0])
+    valid.name = "nonempty"
+    reporter.test_scenario.test_runs.append(valid)
+    _create_dse_iteration(
+        valid,
+        0,
+        reporter.results_root,
+        slurm_metadata,
+        [
+            {
+                "step": 0,
+                "action": {"extra_env_vars.VAR1": "value1"},
+                "reward": 2.0,
+                "observation": [2.0],
+                "elapsed_time_sec": 60,
+            },
+            {
+                "step": 1,
+                "action": {"extra_env_vars.VAR1": "value2"},
+                "reward": 4.0,
+                "observation": [4.0],
+                "elapsed_time_sec": 60,
+            },
+        ],
+    )
+    reporter.report_best_dse_config()
+    exported = reporter.results_root / valid.name / "0" / f"{valid.name}.toml"
+    assert toml.loads(exported.read_text())["extra_env_vars"]["VAR1"] == "value2"
+    assert not (directory / f"{reporter.test_scenario.test_runs[0].name}.toml").exists()
+    assert "record" in caplog.text.lower()
+    assert "No trajectory file found" not in caplog.text
