@@ -27,12 +27,6 @@ on:
           args:
             description: 'argument'
             required: false
-  workflow_call:
-    secrets:
-      BLOSSOM_KEY:
-        required: true
-      CI_SERVER:
-        required: true
 jobs:
   Authorization:
     name: Authorization
