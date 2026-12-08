@@ -66,3 +66,25 @@ Jenkins-side action, and all are one-time:
 
 Do not edit the jobs through the Jenkins web UI — changes are overwritten on
 the next update.
+
+## Reusing CI for another repository
+
+The launcher and leaf implementations live in `.ci/pipeline-lib/vars/`. Register
+this directory from the CloudAI repository as the `cloudai-pipeline-lib` global
+untrusted Jenkins shared library, using the same Git credential as the CI jobs.
+Both CloudAI and the consuming repository call these steps from their Jenkinsfiles.
+Apply this repository's JJB templates together with the consuming repository's
+project block. The project sets the launcher and leaf script paths and lists the
+same CI leaves. Its `ci_internal` JJB value enables private dependency testing.
+
+A repository using internal Python packages declares an `internal` optional
+extra and their package indexes in `pyproject.toml`. The
+coverage job installs that extra in a credential-bound step, then runs tests
+without the credential. Its normal pytest selection must exclude internal tests;
+the coverage job clears `addopts` so it includes them. The `nvidia-artifactory-pypi`
+Jenkins credential and the index host configured by `jjb_ci_internal_index_url`
+must be available on the target instance. Dependency builds can execute during
+the credential-bound install, so the existing CI authorization and trust policy
+must allow the code and dependencies under test. Library registration,
+JJB updates, package-index access and repository status permissions require a
+Jenkins deployment and live verification before migrating a consumer.

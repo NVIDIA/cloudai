@@ -21,7 +21,7 @@
     project-type: folder
     description: &description |
         <h1><font color="blue">Do NOT edit this job through the Web GUI !</font></h1>
-        <h3>Source of truth: <a href="https://github.com/NVIDIA/cloudai/blob/main/.ci/proj_jjb.yaml">cloudai/.ci/proj_jjb.yaml</a>. Edit there and re-run <code>jenkins-jobs update</code>.</h3>
+        <h3>Source of truth: <a href="{jjb_github_url}blob/main/.ci/proj_jjb.yaml">{jjb_proj}/.ci/proj_jjb.yaml</a>. Edit there and re-run <code>jenkins-jobs update</code>.</h3>
 
 - job-template:
     name: "{jjb_proj}-ci"
@@ -38,12 +38,14 @@
             keep-system-variables: true
             properties-content: |
               jjb_proj={jjb_proj}-ci
+              ci_internal={jjb_ci_internal}
+              ci_internal_index_url={jjb_ci_internal_index_url}
     description: *description
     parameters:
         - string:
             name: "sha1"
             default: "{jjb_branch}"
-            description: "Commit of CloudAI to be checked. Set automatically for PR-triggered runs."
+            description: "Commit to be checked. Set automatically for PR-triggered runs."
         - string:
             name: "githubData"
             default: ""
@@ -81,7 +83,7 @@
                 browser: githubweb
                 browser-url: "{jjb_github_url}"
                 wipe-workspace: true
-        script-path: ".ci/Jenkinsfile.launcher"
+        script-path: "{jjb_launcher_jenkinsfile}"
 
 # A leaf job. No trigger of its own: only the launcher above starts it, passing
 # down the commit to test and the Blossom payload so it can report status.
@@ -100,12 +102,14 @@
             keep-system-variables: true
             properties-content: |
               jjb_proj={jjb_proj}-ci-{leaf}
+              ci_internal={jjb_ci_internal}
+              ci_internal_index_url={jjb_ci_internal_index_url}
     description: *description
     parameters:
         - string:
             name: "sha1"
             default: "{jjb_branch}"
-            description: "Commit of CloudAI to be checked. Set by the launcher."
+            description: "Commit to be checked. Set by the launcher."
         - string:
             name: "githubData"
             default: ""
@@ -116,7 +120,7 @@
             description: "[tools] CI Demo job matrix"
     pipeline-scm:
         scm: *scm
-        script-path: ".ci/Jenkinsfile"
+        script-path: "{jjb_leaf_jenkinsfile}"
 
 # One project per pipeline, so each can be added or moved on its own.
 - project:
@@ -131,6 +135,10 @@
     # Same instance-scoped service-account credential that cloudai-release and
     # the other jobs on this instance already use.
     jjb_gh_cred_id: 'svcnbu-swx-hpcx_ssh_with_key'
+    jjb_ci_internal: 'false'
+    jjb_ci_internal_index_url: ''
+    jjb_launcher_jenkinsfile: '.ci/Jenkinsfile.launcher'
+    jjb_leaf_jenkinsfile: '.ci/Jenkinsfile'
     jobs:
         - "{jjb_folder}/CI"
         - "{jjb_proj}-ci"
