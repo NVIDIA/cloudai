@@ -117,8 +117,10 @@ owner, and results-directory names. These labels come from configuration, `exper
 account, and are not validated: they do not establish caller identity.
 
 Return `PreparedS3Upload` with the store and approved prefix for both tree and tarball uploads, or `None` to
-skip. CloudAI uses the returned store as is and sends no request of its own before uploading. Exceptions
-reach the ordinary report error handler without falling back to default credentials.
+skip. Leading and trailing slashes of the prefix are dropped before file paths are appended, so approve a
+prefix that does not start with `/`. CloudAI uses the returned store as is and sends no request of its own
+before uploading. Exceptions reach the ordinary report error handler without falling back to default
+credentials.
 
 An extension maintained outside CloudAI registers in its own entry script before starting the CLI;
 `update_scenario_report` replaces the built-in `s3` reporter:
