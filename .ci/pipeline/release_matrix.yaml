@@ -1,8 +1,7 @@
 # CloudAI Release pipeline - release scans (ci-demo), run by the cloudai-release job.
 #
-# pipeline-scm checks this repository out at sha1 for the pipeline definition
-# only. The release being scanned is CLOUDAI_SHA, cloned into
-# ${WORKSPACE}/CLOUDAI by the Checkout step.
+# pipeline-scm has already checked the ref to scan out into ${WORKSPACE}; it
+# arrives as sha1, usually a release tag, and that tag carries this file.
 #
 # Named by the conf_file build parameter in .ci/proj_jjb.yaml.
 ---
@@ -103,20 +102,6 @@ credentials:
 
 
 steps:
-  - name: Checkout
-    containerSelector:
-      - '{name:"header_check"}'
-      - '{name:"secret_scan"}'
-      - '{name:"blackduck_scan"}'
-      - '{name:"coverity_scan"}'
-      - '{name:"uv"}'
-    run: |
-      set -eEx
-      set -o pipefail
-      git clone https://github.com/NVIDIA/cloudai.git ${WORKSPACE}/CLOUDAI
-      cd ${WORKSPACE}/CLOUDAI
-      git checkout ${CLOUDAI_SHA}
-
   - name: Check copyrights
     containerSelector: '{name:"header_check"}'
     run: |
@@ -131,9 +116,9 @@ steps:
       # which is exactly what --since enforces. Files untouched this year
       # keep whatever years their header already lists.
       /opt/nvidia/header_check.py \
-        --config ${WORKSPACE}/CLOUDAI/.ci/header-check.yml \
+        --config ${WORKSPACE}/.ci/header-check.yml \
         --since "$(date +%Y)-01-01" \
-        --git-repo ${WORKSPACE}/CLOUDAI \
+        --git-repo ${WORKSPACE} \
         2>&1 | tee ${WORKSPACE}/header_check.log
 
     archiveArtifacts: 'header_check.log'
@@ -156,16 +141,16 @@ steps:
       if [[ "${ver}" =~ ^([0-9]+\.[0-9]+)\.[0-9]+ ]]; then
         bd_project_version="v${BASH_REMATCH[1]}.beta"
       else
-        bd_project_version="${CLOUDAI_VERSION:-${CLOUDAI_SHA:-main}}"
+        bd_project_version="${CLOUDAI_VERSION:-${sha1:-main}}"
       fi
 
       export BLACKDUCK_TOKEN=$BLACKDUCK_TOKEN
       export SPRING_APPLICATION_JSON='{"blackduck.url":"https://blackduck.mellanox.com/","blackduck.api.token":"'$BLACKDUCK_TOKEN'"}'
       export PROJECT_NAME=CloudAI
       export PROJECT_VERSION="${bd_project_version}"
-      export PROJECT_SRC_PATH=${WORKSPACE}/CLOUDAI
+      export PROJECT_SRC_PATH=${WORKSPACE}
 
-      cd ${WORKSPACE}/CLOUDAI
+      cd ${WORKSPACE}
       source /blackduck_reports/venv/bin/activate
       /blackduck_reports/venv/bin/python -m pip install --no-cache-dir '.[dev]'
 
@@ -196,7 +181,7 @@ steps:
 
       /opt/nvidia/secret_scan.py \
         --path . \
-        --git-repo ${WORKSPACE}/CLOUDAI \
+        --git-repo ${WORKSPACE} \
         2>&1 | tee ${WORKSPACE}/secret_scan.log
 
     archiveArtifacts: 'secret_scan.log'
@@ -207,11 +192,14 @@ steps:
       set -eEx
       set -o pipefail
 
-      cov-capture --project-dir ${WORKSPACE}/CLOUDAI --dir ${WORKSPACE}/coverity-scan
-      cov-analyze --dir ${WORKSPACE}/coverity-scan --all-security --aggressiveness-level high
-      cov-format-errors --dir ${WORKSPACE}/coverity-scan --text-output-style oneline
+      # The emit directory stays outside ${WORKSPACE}, the scanned tree, so
+      # capture does not walk its own output.
+      cov-capture --project-dir ${WORKSPACE} --dir /tmp/coverity-scan
+      cov-analyze --dir /tmp/coverity-scan --all-security --aggressiveness-level high
+      cov-format-errors --dir /tmp/coverity-scan --text-output-style oneline \
+        2>&1 | tee ${WORKSPACE}/coverity.log
 
-    archiveArtifacts: 'coverity-scan/'
+    archiveArtifacts: 'coverity.log'
 
   - name: Coverage
     containerSelector: '{name:"uv"}'
@@ -219,7 +207,7 @@ steps:
       set -eEx
       set -o pipefail
 
-      cd ${WORKSPACE}/CLOUDAI
+      cd ${WORKSPACE}
       uv sync --locked --extra dev
       # Run all tests except the ones that fail when running as root
       uv run python -m pytest --cov -k "not test_not_writable and not test_parent_wo_access"
@@ -263,21 +251,21 @@ steps:
       set -eEx
       set -o pipefail
 
-      if [[ ! "${CLOUDAI_SHA}" =~ ^v[0-9]+\.[0-9]+\. ]]; then
-        echo "${CLOUDAI_SHA} is not a release tag, skipping antivirus scan"
+      if [[ ! "${sha1}" =~ ^v[0-9]+\.[0-9]+\. ]]; then
+        echo "${sha1} is not a release tag, skipping antivirus scan"
         exit 0
       fi
 
       stage=/hpc/noarch/CI/cloudai-antivirus
       mkdir -p ${stage}
-      tar_name=${CLOUDAI_SHA}.tar.gz
+      tar_name=${sha1}.tar.gz
       wget -O ${stage}/${tar_name} \
         https://github.com/NVIDIA/cloudai/archive/refs/tags/${tar_name}
       # --no-same-owner: NFS root_squash maps container-root to nfsnobody,
       # so tar's default chown-to-recorded-uid(0) fails. Skip ownership
       # preserve.
       cd ${stage} && tar --no-same-owner -xzf ${tar_name}
-      target=${stage}/cloudai-${CLOUDAI_SHA:1}
+      target=${stage}/cloudai-${sha1:1}
 
       mkdir -p ${WORKSPACE}/logs
       log=${WORKSPACE}/logs/antivirus_$(basename ${target}).log
@@ -308,7 +296,7 @@ pipeline_stop:
   shell: action
   module: groovy
   run: |
-    // HTML-escape everything interpolated into the mail body: CLOUDAI_SHA /
+    // HTML-escape everything interpolated into the mail body: sha1 /
     // CLOUDAI_VERSION arrive from the webhook and are attacker-influencable.
     def esc = { v -> v == null ? '' : v.toString().replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('"', '&quot;') }
     def jobStatus = env.pipeline_status ?: (currentBuild.result ?: 'SUCCESS')
@@ -331,7 +319,7 @@ pipeline_stop:
               Started by: <b>${esc(userId ?: 'webhook/schedule')}</b><br/>
               Status: <span style="color: ${jobStatus == 'SUCCESS' ? 'green' : 'red'};"><b>${esc(jobStatus)}</b></span><br/>
               Build URL: <a href="${esc(env.BUILD_URL)}">#${esc(env.BUILD_NUMBER)}</a><br/>
-              CloudAI ref: <b>${esc(env.CLOUDAI_SHA) ?: 'n/a'}</b><br/>
+              CloudAI ref: <b>${esc(env.sha1) ?: 'n/a'}</b><br/>
               CloudAI version: <b>${esc(env.CLOUDAI_VERSION) ?: 'n/a'}</b><br/>
           """
         )

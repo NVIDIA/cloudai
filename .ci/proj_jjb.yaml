@@ -126,9 +126,8 @@
         scm: *scm
         script-path: ".ci/Jenkinsfile"
 
-# Started by hand for a release ref. Unlike the CI jobs, sha1 only picks the
-# pipeline definition; the ref being scanned is CLOUDAI_SHA, which the matrix
-# clones on its own, so older tags can be scanned with the current pipeline.
+# Started by hand with sha1 set to the release tag. The tag carries this
+# pipeline, so one checkout gives both the definition and the code to scan.
 - job-template:
     name: "{jjb_proj}-release"
     project-type: pipeline
@@ -148,15 +147,11 @@
         - string:
             name: "CLOUDAI_VERSION"
             default: ""
-            description: "Version of CloudAI for Blackduck (for the CloudAI git ref see CLOUDAI_SHA)."
-        - string:
-            name: "CLOUDAI_SHA"
-            default: "main"
-            description: 'CloudAI ref to scan. Any valid option for "git checkout" is supported.'
+            description: "Version of CloudAI for Blackduck (the ref to scan is sha1)."
         - string:
             name: "sha1"
             default: "{jjb_branch}"
-            description: "[tools] Commit of the pipeline definition (.ci/) in this repository."
+            description: "CloudAI ref to scan, usually the release tag. The pipeline in that ref's .ci/ runs."
         - string:
             name: "conf_file"
             default: ".ci/pipeline/release_matrix.yaml"
