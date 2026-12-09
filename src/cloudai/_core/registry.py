@@ -21,17 +21,17 @@ import warnings
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, List, Set, Tuple, Type, cast
 
 if TYPE_CHECKING:
-    from cloudai._core.base_installer import BaseInstaller
-    from cloudai._core.base_runner import BaseRunner
-    from cloudai._core.command_gen_strategy import CommandGenStrategy
-    from cloudai._core.grading_strategy import GradingStrategy
-    from cloudai._core.json_gen_strategy import JsonGenStrategy
-    from cloudai._core.report_generation_strategy import ReportGenerationStrategy
-    from cloudai._core.system import System
-    from cloudai.configurator.base_agent import BaseAgent
-    from cloudai.models.scenario import ReportConfig
-    from cloudai.models.workload import TestDefinition
-    from cloudai.reporter import Reporter
+    from ..configurator.base_agent import BaseAgent
+    from ..models.scenario import ReportConfig
+    from ..models.workload import TestDefinition
+    from ..reporter import Reporter
+    from .base_installer import BaseInstaller
+    from .base_runner import BaseRunner
+    from .command_gen_strategy import CommandGenStrategy
+    from .grading_strategy import GradingStrategy
+    from .json_gen_strategy import JsonGenStrategy
+    from .report_generation_strategy import ReportGenerationStrategy
+    from .system import System
 
 RewardFunction = Callable[[List[float]], float]
 
