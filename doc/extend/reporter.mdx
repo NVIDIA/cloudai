@@ -102,6 +102,9 @@ custom = { enable = true }
 For additional options, subclass `ReportConfig` and pass an instance at registration; the parsed values are
 available through `self.config`.
 
+Set the class attribute `skip_on_dry_run = True` on a reporter that should not run on a dry run,
+such as one that publishes results outside the results directory.
+
 Verify successful, failed, and missing-metric cases. Return `METRIC_ERROR` for a failed metric,
 using identity checks rather than treating every numeric `-1.0` as an error.
 See [Agent and search settings](/reference/agents) for metric failure behavior.
