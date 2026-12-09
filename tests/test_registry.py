@@ -25,6 +25,7 @@ from unittest.mock import patch
 
 import pytest
 
+from cloudai import registration
 from cloudai.configurator import BaseAgent
 from cloudai.core import (
     BaseInstaller,
@@ -39,12 +40,7 @@ from cloudai.core import (
 )
 from cloudai.models.scenario import ReportConfig
 from cloudai.models.workload import TestDefinition
-from cloudai.registration import (
-    register_entrypoint_agents,
-    register_entrypoint_reward_functions,
-    register_extensions,
-)
-from cloudai.util.lazy_imports import lazy
+from cloudai.util import lazy_imports
 
 
 class MyTestDefinition(TestDefinition):
@@ -381,8 +377,8 @@ def test_entrypoint_agent_type_verified():
     old_agent = registry.agents_map.pop("name", None)
     old_ep = registry.agent_entrypoints_map.pop("name", None)
     try:
-        with patch("cloudai.registration.entry_points", return_value=[MockEP(str)]):
-            register_entrypoint_agents()
+        with patch("cloudai.registration.importlib.metadata.entry_points", return_value=[MockEP(str)]):
+            registration.register_entrypoint_agents()
 
         with (
             pytest.warns(UserWarning, match="(not a subclass of BaseAgent)"),
@@ -415,8 +411,8 @@ def test_entrypoint_agent_registration_is_lazy():
     ep = MockEP()
 
     try:
-        with patch("cloudai.registration.entry_points", return_value=[ep]):
-            register_entrypoint_agents()
+        with patch("cloudai.registration.importlib.metadata.entry_points", return_value=[ep]):
+            registration.register_entrypoint_agents()
 
         assert ep.load_count == 0
         assert registry.has_agent("lazy_agent")
@@ -503,11 +499,13 @@ def test_extension_setup_receives_real_registry_and_shared_lazy_imports():
     old_agent = registry.agents_map.pop(extension_name, None)
     old_ep = registry.agent_entrypoints_map.pop(extension_name, None)
     try:
-        with patch("cloudai.registration.entry_points", return_value=[MockEP()]) as mocked_entry_points:
-            register_extensions(registry)
+        with patch(
+            "cloudai.registration.importlib.metadata.entry_points", return_value=[MockEP()]
+        ) as mocked_entry_points:
+            registration.register_extensions(registry)
 
         mocked_entry_points.assert_called_once_with(group="cloudai.extensions")
-        assert calls == [(registry, lazy)]
+        assert calls == [(registry, lazy_imports.lazy)]
         assert registry.has_agent(extension_name)
     finally:
         registry.agents_map.pop(extension_name, None)
@@ -527,14 +525,14 @@ def test_extension_lazy_import_alias_defers_and_caches_module(tmp_path):
     sys.path.insert(0, str(tmp_path))
     importlib.invalidate_caches()
     try:
-        lazy.register(alias, module_name)
+        lazy_imports.lazy.register(alias, module_name)
         assert module_name not in sys.modules
-        module = getattr(lazy, alias)
+        module = getattr(lazy_imports.lazy, alias)
         assert module.value == "loaded"
-        assert getattr(lazy, alias) is module
+        assert getattr(lazy_imports.lazy, alias) is module
     finally:
-        lazy._extension_imports.pop(alias, None)
-        lazy._extension_modules.pop(alias, None)
+        lazy_imports.lazy._extension_imports.pop(alias, None)
+        lazy_imports.lazy._extension_modules.pop(alias, None)
         sys.path.remove(str(tmp_path))
         sys.modules.pop(module_name, None)
 
@@ -648,8 +646,8 @@ def test_entrypoint_reward_function_registration_is_lazy():
     ep = MockEP()
 
     try:
-        with patch("cloudai.registration.entry_points", return_value=[ep]) as mocked_entry_points:
-            register_entrypoint_reward_functions()
+        with patch("cloudai.registration.importlib.metadata.entry_points", return_value=[ep]) as mocked_entry_points:
+            registration.register_entrypoint_reward_functions()
 
         mocked_entry_points.assert_called_once_with(group="cloudai.reward_functions")
         assert ep.load_count == 0

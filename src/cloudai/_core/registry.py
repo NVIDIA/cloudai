@@ -16,22 +16,22 @@
 
 from __future__ import annotations
 
+import importlib
 import warnings
-from importlib import import_module
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, List, Set, Tuple, Type, cast
 
 if TYPE_CHECKING:
-    from ..configurator.base_agent import BaseAgent
-    from ..models.scenario import ReportConfig
-    from ..models.workload import TestDefinition
-    from ..reporter import Reporter
-    from .base_installer import BaseInstaller
-    from .base_runner import BaseRunner
-    from .command_gen_strategy import CommandGenStrategy
-    from .grading_strategy import GradingStrategy
-    from .json_gen_strategy import JsonGenStrategy
-    from .report_generation_strategy import ReportGenerationStrategy
-    from .system import System
+    from cloudai._core.base_installer import BaseInstaller
+    from cloudai._core.base_runner import BaseRunner
+    from cloudai._core.command_gen_strategy import CommandGenStrategy
+    from cloudai._core.grading_strategy import GradingStrategy
+    from cloudai._core.json_gen_strategy import JsonGenStrategy
+    from cloudai._core.report_generation_strategy import ReportGenerationStrategy
+    from cloudai._core.system import System
+    from cloudai.configurator.base_agent import BaseAgent
+    from cloudai.models.scenario import ReportConfig
+    from cloudai.models.workload import TestDefinition
+    from cloudai.reporter import Reporter
 
 RewardFunction = Callable[[List[float]], float]
 
@@ -44,7 +44,7 @@ def _load_deferred_object(loader: Any) -> Any:
         raise TypeError(f"Expected an entry point or 'module:attribute' reference, got {loader!r}.")
 
     module_name, _, attribute_path = loader.partition(":")
-    value = import_module(module_name)
+    value = importlib.import_module(module_name)
     for attribute in attribute_path.split("."):
         value = getattr(value, attribute)
     return value

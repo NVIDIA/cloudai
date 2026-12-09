@@ -14,7 +14,7 @@ The setup function receives the `Registry` singleton and CloudAI's shared lazy-i
 
 ```python
 # example_plugin/cloudai_plugin.py
-from importlib.util import find_spec
+import importlib.util
 
 
 def setup(registry, *, lazy_imports):
@@ -23,7 +23,7 @@ def setup(registry, *, lazy_imports):
 
     # find_spec checks whether the top-level package is discoverable. It does
     # not import torch or the agent implementation module.
-    if find_spec("torch") is not None:
+    if importlib.util.find_spec("torch") is not None:
         registry.add_lazy_agent("torch_agent", "example_plugin.agents.torch_agent:TorchAgent")
 ```
 

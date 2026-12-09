@@ -16,8 +16,8 @@
 
 from __future__ import annotations
 
-from importlib import import_module
-from keyword import iskeyword
+import importlib
+import keyword
 from types import ModuleType
 from typing import TYPE_CHECKING, cast
 
@@ -57,7 +57,7 @@ class LazyImports:
 
     def register(self, name: str, module_path: str) -> None:
         """Register a lazily imported module under an extension-owned alias."""
-        if not name.isidentifier() or iskeyword(name):
+        if not name.isidentifier() or keyword.iskeyword(name):
             raise ValueError(f"Lazy import alias must be a valid identifier, got {name!r}.")
         if hasattr(type(self), name) or name in self._extension_imports:
             raise ValueError(f"Lazy import alias '{name}' is already registered or reserved.")
@@ -71,7 +71,7 @@ class LazyImports:
         if module_path is None:
             raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
         if name not in self._extension_modules:
-            self._extension_modules[name] = import_module(module_path)
+            self._extension_modules[name] = importlib.import_module(module_path)
         return self._extension_modules[name]
 
     @property
