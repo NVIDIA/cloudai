@@ -58,6 +58,8 @@ class S3UploadConfig(ReportConfig):
 class S3UploadReporter(Reporter):
     """Uploads the scenario results directory to object storage."""
 
+    skip_on_dry_run = True
+
     def generate(self) -> None:
         config = self.config
         if not isinstance(config, S3UploadConfig):

@@ -34,6 +34,7 @@ from cloudai.core import (
     InstallStatusResult,
     Parser,
     Registry,
+    Reporter,
     RewardOverrides,
     Runner,
     TestDependency,
@@ -194,6 +195,37 @@ def test_dse_run_uses_agent_config(
     assert recorded.knob == expected["knob"]
     assert recorded.payload == expected["payload"]
     assert recorded.random_seed == expected["random_seed"]
+
+
+@pytest.mark.parametrize("mode", ["dry-run", "run"])
+def test_dry_run_skips_reports_marked_for_it(
+    slurm_system: SlurmSystem, mode: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    generated: list[str] = []
+
+    class PublishingReporter(Reporter):
+        skip_on_dry_run = True
+
+        def generate(self) -> None:
+            generated.append("publishing")
+
+    class LocalReporter(Reporter):
+        def generate(self) -> None:
+            generated.append("local")
+
+    test_scenario = TestScenario(name="test_scenario", test_runs=[])
+    test_scenario.reports = {"publishing": ReportConfig(enable=True), "local": ReportConfig(enable=True)}
+    runner = Runner(mode=mode, system=slurm_system, test_scenario=test_scenario, runner_class=SlurmRunner)
+    monkeypatch.setattr(
+        "cloudai.handlers.prepare_installation",
+        lambda *_: ([], MagicMock(mark_as_installed=lambda _: InstallStatusResult(True))),
+    )
+    monkeypatch.setattr(
+        Registry, "ordered_scenario_reports", lambda _: [("publishing", PublishingReporter), ("local", LocalReporter)]
+    )
+
+    assert execute_experiment(runner, [], enable_cache_without_check=True)
+    assert generated == (["local"] if mode == "dry-run" else ["publishing", "local"])
 
 
 def test_prepare_installation_includes_hook_installables(slurm_system: SlurmSystem) -> None:

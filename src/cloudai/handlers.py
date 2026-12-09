@@ -196,6 +196,8 @@ def generate_reports(
     test_scenario: TestScenario,
     result_dir: Path,
     error: BaseException | None = None,
+    *,
+    dry_run: bool = False,
 ) -> None:
     registry = Registry()
 
@@ -214,6 +216,10 @@ def generate_reports(
 
         if not cfg.enable:
             logging.debug(f"Skipping report {name} because it is disabled.")
+            continue
+
+        if dry_run and reporter_class.skip_on_dry_run:
+            logging.info(f"Skipping report '{name}' for a dry run.")
             continue
 
         try:
@@ -331,7 +337,7 @@ def execute_experiment(
         return successful
     finally:
         runner.runner.finish_output(successful)
-        generate_reports(system, scenario, runner.runner.scenario_root)
+        generate_reports(system, scenario, runner.runner.scenario_root, dry_run=runner.runner.mode == "dry-run")
 
 
 def handle_generate_report(args: argparse.Namespace) -> int:
