@@ -7,24 +7,24 @@ CloudAI can discover a package extension through the `cloudai.extensions` entry-
 
 ```toml
 [project.entry-points."cloudai.extensions"]
-cloudaix = "cloudaix.cloudai_plugin:setup"
+example = "example_plugin.cloudai_plugin:setup"
 ```
 
 The setup function receives the `Registry` singleton and CloudAI's shared lazy-import registry. It runs after CloudAI's built-in registrations have completed.
 
 ```python
-# cloudaix/cloudai_plugin.py
+# example_plugin/cloudai_plugin.py
 from importlib.util import find_spec
 
 
 def setup(registry, *, lazy_imports):
     # Register built-in dependencies of the plugin without importing them.
-    lazy_imports.register("aix_metrics", "cloudaix.metrics")
+    lazy_imports.register("example_metrics", "example_plugin.metrics")
 
     # find_spec checks whether the top-level package is discoverable. It does
     # not import torch or the agent implementation module.
     if find_spec("torch") is not None:
-        registry.add_lazy_agent("torch_agent", "cloudaix.agents.torch_agent:TorchAgent")
+        registry.add_lazy_agent("torch_agent", "example_plugin.agents.torch_agent:TorchAgent")
 ```
 
 `Registry.add_lazy_agent` stores the import reference. CloudAI imports and validates the agent module only if that agent is selected. Keep the setup module lightweight: importing the extension entry point necessarily imports the module containing `setup`, so avoid importing optional frameworks or agent implementation modules at its top level.
