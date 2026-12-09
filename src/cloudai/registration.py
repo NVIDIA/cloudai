@@ -15,6 +15,9 @@
 # limitations under the License.
 
 from importlib.metadata import entry_points
+from typing import Any
+
+from cloudai.util.lazy_imports import lazy
 
 
 def register_entrypoint_agents():
@@ -31,6 +34,23 @@ def register_entrypoint_reward_functions():
     eps = entry_points(group="cloudai.reward_functions")
     for ep in eps:
         Registry().add_entrypoint_reward_function(ep.name, ep)
+
+
+def register_extensions(registry: Any) -> None:
+    """
+    Load installed CloudAI extensions after built-in registration completes.
+
+    Extension entry points must reference a setup function accepting the real
+    CloudAI Registry and the shared lazy-import registry.
+    """
+    for ep in entry_points(group="cloudai.extensions"):
+        try:
+            setup = ep.load()
+            if not callable(setup):
+                raise TypeError(f"CloudAI extension '{ep.name}' must resolve to a callable setup function.")
+            setup(registry, lazy_imports=lazy)
+        except Exception as exc:
+            raise RuntimeError(f"Failed to initialize CloudAI extension '{ep.name}'.") from exc
 
 
 def register_all():
@@ -398,3 +418,4 @@ def register_all():
 
     register_entrypoint_agents()
     register_entrypoint_reward_functions()
+    register_extensions(Registry())

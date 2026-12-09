@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from importlib import import_module
+from keyword import iskeyword
 from types import ModuleType
 from typing import TYPE_CHECKING, cast
 
@@ -38,6 +40,8 @@ class LazyImports:
     """Class to handle lazy imports of heavy dependencies."""
 
     def __init__(self):
+        self._extension_imports: dict[str, str] = {}
+        self._extension_modules: dict[str, ModuleType] = {}
         self._np: ModuleType | None = None
         self._pd: ModuleType | None = None
         self._k8s: ModuleType | None = None
@@ -50,6 +54,25 @@ class LazyImports:
         self._bokeh_pallettes: ModuleType | None = None
         self._bokeh_embed: ModuleType | None = None
         self._boto3: ModuleType | None = None
+
+    def register(self, name: str, module_path: str) -> None:
+        """Register a lazily imported module under an extension-owned alias."""
+        if not name.isidentifier() or iskeyword(name):
+            raise ValueError(f"Lazy import alias must be a valid identifier, got {name!r}.")
+        if hasattr(type(self), name) or name in self._extension_imports:
+            raise ValueError(f"Lazy import alias '{name}' is already registered or reserved.")
+        if not module_path:
+            raise ValueError("Lazy import module path must not be empty.")
+        self._extension_imports[name] = module_path
+
+    def __getattr__(self, name: str) -> ModuleType:
+        """Resolve extension-registered aliases on first access."""
+        module_path = self._extension_imports.get(name)
+        if module_path is None:
+            raise AttributeError(f"{type(self).__name__!s} has no attribute {name!r}")
+        if name not in self._extension_modules:
+            self._extension_modules[name] = import_module(module_path)
+        return self._extension_modules[name]
 
     @property
     def boto3(self) -> boto3:  # type: ignore[no-any-return]

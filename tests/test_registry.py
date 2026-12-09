@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import copy
+import importlib
 import os
 import subprocess
 import sys
@@ -38,7 +39,12 @@ from cloudai.core import (
 )
 from cloudai.models.scenario import ReportConfig
 from cloudai.models.workload import TestDefinition
-from cloudai.registration import register_entrypoint_agents, register_entrypoint_reward_functions
+from cloudai.registration import (
+    register_entrypoint_agents,
+    register_entrypoint_reward_functions,
+    register_extensions,
+)
+from cloudai.util.lazy_imports import lazy
 
 
 class MyTestDefinition(TestDefinition):
@@ -427,6 +433,112 @@ def test_entrypoint_agent_registration_is_lazy():
             registry.add_entrypoint_agent("lazy_agent", old_ep)
 
 
+def test_lazy_agent_import_path_defers_and_caches_module(tmp_path):
+    package_dir = tmp_path / "lazy_extension_fixture"
+    package_dir.mkdir()
+    (package_dir / "__init__.py").write_text("")
+    (package_dir / "agent_module.py").write_text(
+        "from cloudai.core import BaseAgent, BaseAgentConfig\n"
+        "class LazyExtensionAgent(BaseAgent):\n"
+        "    @staticmethod\n"
+        "    def get_config_class(): return BaseAgentConfig\n"
+        "    def configure(self, config): pass\n"
+        "    def select_action(self, observation=None): return None\n"
+        "    def update_policy(self, feedback): pass\n"
+    )
+    agent_name = "lazy_extension_fixture_agent"
+    module_name = "lazy_extension_fixture.agent_module"
+    registry = Registry()
+    sys.path.insert(0, str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        registry.add_lazy_agent(agent_name, f"{module_name}:LazyExtensionAgent")
+        assert module_name not in sys.modules
+        agent_class = registry.get_agent(agent_name)
+        assert agent_class.__name__ == "LazyExtensionAgent"
+        assert registry.get_agent(agent_name) is agent_class
+    finally:
+        registry.agents_map.pop(agent_name, None)
+        registry.agent_entrypoints_map.pop(agent_name, None)
+        sys.path.remove(str(tmp_path))
+        sys.modules.pop(module_name, None)
+        sys.modules.pop("lazy_extension_fixture", None)
+
+
+def test_lazy_agent_replaces_legacy_entrypoint_with_same_name():
+    class LegacyEP:
+        value = "legacy:Agent"
+
+        def load(self):
+            return MyAgent
+
+    name = "legacy_agent_migration_test"
+    registry = Registry()
+    previous = registry.agent_entrypoints_map.pop(name, None)
+    try:
+        registry.add_entrypoint_agent(name, LegacyEP())
+        registry.add_lazy_agent(name, "new_extension.agent:Agent")
+        assert registry.agent_entrypoints_map[name] == "new_extension.agent:Agent"
+    finally:
+        registry.agent_entrypoints_map.pop(name, None)
+        if previous is not None:
+            registry.agent_entrypoints_map[name] = previous
+
+
+def test_extension_setup_receives_real_registry_and_shared_lazy_imports():
+    extension_name = "extension_setup_test_agent"
+    calls = []
+
+    class MockEP:
+        name = "test_extension"
+
+        def load(self):
+            def setup(registry, *, lazy_imports):
+                calls.append((registry, lazy_imports))
+                registry.add_lazy_agent(extension_name, "tests.test_registry:MyAgent")
+
+            return setup
+
+    registry = Registry()
+    old_agent = registry.agents_map.pop(extension_name, None)
+    old_ep = registry.agent_entrypoints_map.pop(extension_name, None)
+    try:
+        with patch("cloudai.registration.entry_points", return_value=[MockEP()]) as mocked_entry_points:
+            register_extensions(registry)
+
+        mocked_entry_points.assert_called_once_with(group="cloudai.extensions")
+        assert calls == [(registry, lazy)]
+        assert registry.has_agent(extension_name)
+    finally:
+        registry.agents_map.pop(extension_name, None)
+        registry.agent_entrypoints_map.pop(extension_name, None)
+        if old_agent is not None:
+            registry.update_agent(extension_name, old_agent)
+        if old_ep is not None:
+            registry.add_entrypoint_agent(extension_name, old_ep)
+
+
+def test_extension_lazy_import_alias_defers_and_caches_module(tmp_path):
+    package_dir = tmp_path / "lazy_module_fixture"
+    package_dir.mkdir()
+    (package_dir / "__init__.py").write_text("value = 'loaded'\n")
+    alias = "extension_lazy_module_fixture"
+    module_name = "lazy_module_fixture"
+    sys.path.insert(0, str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        lazy.register(alias, module_name)
+        assert module_name not in sys.modules
+        module = getattr(lazy, alias)
+        assert module.value == "loaded"
+        assert getattr(lazy, alias) is module
+    finally:
+        lazy._extension_imports.pop(alias, None)
+        lazy._extension_modules.pop(alias, None)
+        sys.path.remove(str(tmp_path))
+        sys.modules.pop(module_name, None)
+
+
 def test_lazy_entrypoint_agent_avoids_import_order_circular_import(tmp_path):
     package_dir = tmp_path / "external_pkg"
     package_dir.mkdir()
@@ -476,6 +588,43 @@ def test_lazy_entrypoint_agent_avoids_import_order_circular_import(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "CircularImportAgent"
+
+
+def test_unified_extension_can_import_cloudai_core_during_startup(tmp_path):
+    package_dir = tmp_path / "external_extension"
+    package_dir.mkdir()
+    (package_dir / "__init__.py").write_text("")
+    (package_dir / "plugin.py").write_text(
+        "from cloudai.core import Registry\n"
+        "def setup(registry, *, lazy_imports):\n"
+        "    assert isinstance(registry, Registry)\n"
+        "    registry.add_lazy_agent('unified_circular_import_test', 'external_extension.agent:Agent')\n"
+    )
+    dist_info_dir = tmp_path / "external_extension-1.0.dist-info"
+    dist_info_dir.mkdir()
+    (dist_info_dir / "METADATA").write_text("Name: external-extension\nVersion: 1.0\n")
+    (dist_info_dir / "entry_points.txt").write_text(
+        "[cloudai.extensions]\nexternal_extension = external_extension.plugin:setup\n"
+    )
+
+    env = os.environ.copy()
+    src_path = str((Path(__file__).resolve().parents[1] / "src").resolve())
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), src_path, env.get("PYTHONPATH", "")])
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from cloudai.core import Registry; "
+            "assert Registry().has_agent('unified_circular_import_test'); print('ok')",
+        ],
+        check=False,
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
 
 
 def test_entrypoint_reward_function_registration_is_lazy():
