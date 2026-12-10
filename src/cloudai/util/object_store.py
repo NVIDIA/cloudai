@@ -23,7 +23,7 @@ from abc import ABC, abstractmethod
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from .lazy_imports import lazy
 
@@ -142,11 +142,13 @@ class S3ObjectStore(ObjectStore):
         bucket: str,
         endpoint_url: Optional[str] = None,
         region: Optional[str] = None,
+        *,
+        client: Any = None,
     ) -> None:
         self.bucket = bucket
         self.endpoint_url = endpoint_url
         self.region = region
-        self._client = None
+        self._client = client
 
     @property
     def client(self):

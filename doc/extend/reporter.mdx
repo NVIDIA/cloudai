@@ -108,3 +108,53 @@ such as one that publishes results outside the results directory.
 Verify successful, failed, and missing-metric cases. Return `METRIC_ERROR` for a failed metric,
 using identity checks rather than treating every numeric `-1.0` as an error.
 See [Agent and search settings](/reference/agents) for metric failure behavior.
+
+<Anchor id="prepare-an-s3-upload" />
+
+## Prepare an S3 upload
+
+The `s3` report uploads the scenario results directory to an S3-compatible bucket after all other reports are
+generated. It is disabled by default; enable it in the test scenario or the system TOML:
+
+```toml
+[reports]
+s3 = { enable = true, bucket = "my-bucket", prefix = "cloudai/runs" }
+```
+
+`CLOUDAI_S3_BUCKET`, `CLOUDAI_S3_PREFIX`, and `CLOUDAI_S3_ENDPOINT_URL` set `bucket`, `prefix`, and
+`endpoint_url` when TOML omits them. Credentials come from boto3's standard chain. For the full reference, see
+[Uploading Results to Object Storage](/automation/publish#uploading-results-to-object-storage).
+
+<Anchor id="advanced-authorize-uploads-from-code" />
+
+### Advanced: authorize uploads from code
+
+To obtain temporary credentials or have a service approve the destination, override `prepare_upload`. Its
+`S3UploadRequest` holds the configured `bucket`, `region`, and `endpoint_url`, and the full `key_prefix`
+(`<prefix>/<system-name>/<username>/<results-directory>`). Return the store and key prefix to use, or `None` to
+skip the upload. Leading and trailing slashes of the returned prefix are dropped before file paths are
+appended. Replace the built-in reporter in your own entry script before starting the CLI:
+
+```python
+from cloudai.cli import main
+from cloudai.core import PreparedS3Upload, Registry, S3ObjectStore, S3UploadConfig, S3UploadReporter, S3UploadRequest
+from company_uploads import authorize_upload
+
+
+class CompanyS3Reporter(S3UploadReporter):
+    def prepare_upload(self, request: S3UploadRequest) -> PreparedS3Upload:
+        grant = authorize_upload(request.bucket, request.key_prefix)
+        store = S3ObjectStore(bucket=grant.bucket, client=grant.client)
+        return PreparedS3Upload(store=store, key_prefix=grant.key_prefix)
+
+
+Registry().update_scenario_report("s3", CompanyS3Reporter, S3UploadConfig())
+main()
+```
+
+The override runs once each time the report is generated, including during `generate-report`,
+and replaces the default check that the bucket is set and exists. It is not called on a dry run, which
+skips the report. The credentials it obtains must stay valid
+until the tree and tarball uploads finish. If it raises, the report fails with a warning and nothing is
+uploaded. The system and user names in `key_prefix` are unverified labels, not the caller's identity. For
+extension options, register a subclass of `S3UploadConfig`.
