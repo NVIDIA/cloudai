@@ -16,6 +16,7 @@
 
 import logging
 import os
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -30,14 +31,32 @@ from .util.object_store import S3ObjectStore, join_key
 from .util.utils import get_current_username
 
 
+@dataclass(frozen=True)
+class S3UploadRequest:
+    """Resolved destination for one S3 upload."""
+
+    bucket: str
+    key_prefix: str
+    region: Optional[str]
+    endpoint_url: Optional[str]
+
+
+@dataclass(frozen=True)
+class PreparedS3Upload:
+    """A prepared store and approved prefix for one upload."""
+
+    store: S3ObjectStore = field(repr=False)
+    key_prefix: str
+
+
 class S3UploadConfig(ReportConfig):
     """
     Configuration for uploading a scenario results directory to object storage.
 
     Destination fields fall back to environment variables when not set in TOML, so a
     cluster-wide destination can be supplied by the environment while a scenario can
-    still override it. Credentials are never read from here; boto3 resolves them from
-    its standard chain.
+    still override it. Credentials are never read from here; by default, boto3 resolves
+    them from its standard chain.
     """
 
     bucket: str = Field(default_factory=lambda: os.getenv("CLOUDAI_S3_BUCKET", ""))
@@ -58,39 +77,45 @@ class S3UploadConfig(ReportConfig):
 class S3UploadReporter(Reporter):
     """Uploads the scenario results directory to object storage."""
 
+    def prepare_upload(self, request: S3UploadRequest) -> Optional[PreparedS3Upload]:
+        if not request.bucket:
+            logging.warning(
+                "S3 upload is enabled but no bucket is configured. "
+                "Set 'bucket' in the report config or the CLOUDAI_S3_BUCKET environment variable."
+            )
+            return None
+        store = S3ObjectStore(bucket=request.bucket, endpoint_url=request.endpoint_url, region=request.region)
+        if not store.bucket_exists():
+            logging.warning(f"Bucket '{store.bucket}' does not exist, skipping results upload.")
+            return None
+        return PreparedS3Upload(store=store, key_prefix=request.key_prefix)
+
     def generate(self) -> None:
         config = self.config
         if not isinstance(config, S3UploadConfig):
             logging.warning(f"Expected S3UploadConfig, got {type(config).__name__}, skipping results upload.")
             return
 
-        if not config.bucket:
-            logging.warning(
-                "S3 upload is enabled but no bucket is configured. "
-                "Set 'bucket' in the report config or the CLOUDAI_S3_BUCKET environment variable."
-            )
-            return
-
         if not self.results_root.exists():
             logging.warning(f"Results directory {self.results_root} does not exist, skipping results upload.")
             return
 
-        store = S3ObjectStore(bucket=config.bucket, endpoint_url=config.endpoint_url, region=config.region)
-        if not store.bucket_exists():
-            logging.warning(f"Bucket '{config.bucket}' does not exist, skipping results upload.")
+        owner = self._experiment_owner()
+        user = owner or get_current_username() or "unknown"
+        prepared = self.prepare_upload(
+            S3UploadRequest(
+                bucket=config.bucket,
+                key_prefix=join_key(config.prefix, self.system.name, user, self.results_root.name),
+                region=config.region,
+                endpoint_url=config.endpoint_url,
+            )
+        )
+        if prepared is None:
+            logging.debug("S3 upload skipped by prepare_upload.")
             return
-
-        # generate-report has no in-memory experiment, so read the saved snapshot for its owner.
-        try:
-            user = Experiment.model_validate_json(
-                (self.results_root / "experiment.json").read_text(encoding="utf-8")
-            ).user
-        except (OSError, ValueError):
-            user = ""
-        if not user:
-            user = get_current_username() or "unknown"
+        if not owner:
             logging.warning("Experiment owner unavailable; using '%s' in the S3 path.", user)
-        key_prefix = join_key(config.prefix, self.system.name, user, self.results_root.name)
+        store, key_prefix = prepared.store, prepared.key_prefix
 
         if config.upload_tree:
             stats = store.upload_directory(self.results_root, key_prefix, max_workers=config.upload_concurrency)
@@ -107,7 +132,15 @@ class S3UploadReporter(Reporter):
         if config.upload_tarball:
             self.upload_tarball(store, key_prefix)
 
-    def upload_tarball(self, store: S3ObjectStore, key_prefix: str) -> None:
+    def _experiment_owner(self) -> str:
+        try:
+            return Experiment.model_validate_json(
+                (self.results_root / "experiment.json").read_text(encoding="utf-8")
+            ).user
+        except (OSError, ValueError):
+            return ""
+
+    def upload_tarball(self, store: S3ObjectStore, key_prefix: str) -> bool:
         """
         Upload a tarball of the results directory, (re)creating it if it is missing or stale.
 
@@ -116,10 +149,15 @@ class S3UploadReporter(Reporter):
         regenerated reports, so it is reused only if nothing in the directory is newer.
         """
         tarball_path = Path(str(self.results_root) + ".tgz")
-        if not tarball_path.exists() or self._tarball_is_stale(tarball_path):
-            TarballReporter(self.system, self.test_scenario, self.results_root, self.config).create_tarball(
-                self.results_root
-            )
+        try:
+            if not tarball_path.exists() or self._tarball_is_stale(tarball_path):
+                TarballReporter(self.system, self.test_scenario, self.results_root, self.config).create_tarball(
+                    self.results_root
+                )
+        except Exception as e:
+            logging.warning(f"Failed to prepare tarball {tarball_path}, see debug log for details")
+            logging.debug(e, exc_info=True)
+            return False
 
         key = join_key(key_prefix, tarball_path.name)
         try:
@@ -127,8 +165,9 @@ class S3UploadReporter(Reporter):
         except Exception as e:
             logging.warning(f"Failed to upload tarball to {store.uri(key)}, see debug log for details")
             logging.debug(e, exc_info=True)
-            return
+            return False
         logging.info(f"Uploaded tarball to {store.uri(key)}")
+        return True
 
     def _tarball_is_stale(self, tarball_path: Path) -> bool:
         """Whether anything in the results directory was modified after the tarball was written."""

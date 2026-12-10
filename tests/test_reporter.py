@@ -16,6 +16,7 @@
 
 import copy
 import csv
+import os
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -106,6 +107,78 @@ def test_create_tarball_preserves_full_name(tmp_path: Path, slurm_system: SlurmS
 
     with tarfile.open(tarball_path, "r:gz") as tar:
         assert f"{results_dir.name}/dummy.txt" in tar.getnames()
+
+
+@pytest.mark.parametrize("failing_step", ["taropen", "add"])  # initializing the archive, writing to it
+def test_create_tarball_failure_leaves_no_tarball(
+    tmp_path: Path, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch, failing_step: str
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tarfile.TarFile, failing_step, fail)
+    with pytest.raises(OSError, match="disk full"):
+        reporter.create_tarball(results_dir)
+
+    assert not list(tmp_path.glob("results.tgz*"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses filesystem permissions")
+def test_create_tarball_keeps_archive_it_cannot_open(tmp_path: Path, slurm_system: SlurmSystem) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    reporter.create_tarball(results_dir)
+    tarball_path = tmp_path / "results.tgz"
+    archive = tarball_path.read_bytes()
+    tarball_path.chmod(0o444)
+
+    with pytest.raises(PermissionError):
+        reporter.create_tarball(results_dir)
+
+    assert tarball_path.read_bytes() == archive
+
+
+def test_create_tarball_rebuild_keeps_permissions(tmp_path: Path, slurm_system: SlurmSystem) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    reporter.create_tarball(results_dir)
+    tarball_path = tmp_path / "results.tgz"
+    tarball_path.chmod(0o600)
+
+    reporter.create_tarball(results_dir)
+
+    assert tarball_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_create_tarball_overlapping_creations_both_complete(
+    tmp_path: Path, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    (results_dir / "dummy.txt").write_text("dummy")
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    add = tarfile.TarFile.add
+    calls = 0
+
+    def add_during_another_creation(self: tarfile.TarFile, *args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            reporter.create_tarball(results_dir)
+        add(self, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile.TarFile, "add", add_during_another_creation)
+    reporter.create_tarball(results_dir)
+
+    with tarfile.open(tmp_path / "results.tgz", "r:gz") as tar:
+        assert "results/dummy.txt" in tar.getnames()
+    assert [path.name for path in tmp_path.glob("results.tgz*")] == ["results.tgz"]
 
 
 @pytest.mark.parametrize(

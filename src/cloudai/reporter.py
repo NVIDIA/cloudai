@@ -313,6 +313,14 @@ class TarballReporter(Reporter):
 
     def create_tarball(self, directory: Path) -> None:
         tarball_path = Path(str(directory) + ".tgz")
-        with tarfile.open(tarball_path, "w:gz") as tar:
-            tar.add(directory, arcname=directory.name)
+        opened = False
+        try:
+            with tarball_path.open("wb") as archive:
+                opened = True
+                with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+                    tar.add(directory, arcname=directory.name)
+        except BaseException:
+            if opened:  # an archive that could not be opened is left as it is
+                tarball_path.unlink(missing_ok=True)
+            raise
         logging.info(f"Created tarball at {tarball_path}")
