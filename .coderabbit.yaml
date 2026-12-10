@@ -8,3 +8,15 @@ reviews:
   pre_merge_checks:
     docstrings:
       mode: "off"
+    custom_checks:
+      - name: "Trajectory File Ownership"
+        mode: "error"
+        uses_linked_issues: false
+        instructions: |
+          Fail if the PR introduces or changes code outside the Trajectory implementation
+          (src/cloudai/configurator/trajectory.py) that reads, parses, or hashes trajectory.csv.
+          This includes passing a trajectory path to a generic CSV reader or checksum helper.
+          Consumers must use the public Trajectory API. If it lacks an operation, extend
+          Trajectory instead of accessing the file from the caller. Tests may create fixtures
+          and inspect raw CSV when directly testing Trajectory's on-disk format.
+          Pass if the PR adds no such bypass. For each failure, cite the file and line.
