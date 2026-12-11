@@ -18,11 +18,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
 import pytest
 
+import cloudai.models.output
 from cloudai.configurator.env_params import EnvParams, EnvParamSpec
 from cloudai.core import CloudAIGymEnv, JobSubmissionError, RewardOverrides, Runner, TestRun
 from cloudai.handlers import handle_dse_job
@@ -219,10 +221,17 @@ def test_best_trial_among_equal_rewards_does_not_depend_on_the_completion_order(
     env = probe_env(system, x=[1, 2], max_parallelism=2, durations={1: 3})
     env.reward_function = lambda observation: 1.0
 
-    env.evaluate_batch(enumerate([{"x": x} for x in (1, 2)], start=1))
+    trials = env.evaluate_batch(enumerate([{"x": x} for x in (1, 2)], start=1))
 
     assert list(env.trajectory.dataframe["step"]) == [2, 1]
-    assert [step for step, _ in env._ranked_dse_candidates()] == [1, 2]
+    for trial in trials:
+        run = cloudai.models.output.Run(
+            path=str(trial.output_path), jobid=str(trial.step), status="completed", step=trial.step
+        )
+        env.runner.experiment_output.update_run(env.test_run.name, run)
+    env.update_output()
+    experiment = json.loads((env.runner.scenario_root / "experiment.json").read_text())
+    assert experiment["tests"][0]["dse"]["best_step"] == 1
 
 
 def test_proposal_identical_to_a_running_trial_shares_its_result(system: ScriptedSystem) -> None:
