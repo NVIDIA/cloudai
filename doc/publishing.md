@@ -18,7 +18,9 @@ Stable GitHub releases publish directly to production in one job. Review documen
 using manual previews. The job resolves the tagged commit and reads the latest
 production version state, preserving published dev and other release versions. After a successful
 production publish, the workflow exports the live Fern site as `cloudai-docs-<tag>.pdf` and attaches
-it to that GitHub Release. Reruns preserve an existing PDF with that name instead of replacing it.
+it to that GitHub Release. Reruns preserve a completed, non-empty PDF with that name instead of
+replacing it. If a failed upload leaves an incomplete asset, delete that asset from the GitHub Release
+before rerunning the job.
 Published prereleases and manual publishes do not create release PDFs.
 
 ## Where version state lives
