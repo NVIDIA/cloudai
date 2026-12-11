@@ -48,6 +48,8 @@ class SingleSbatchRunner(SlurmRunner):
                 raise ValueError("Single-sbatch DSE supports only grid_search")
             if "max_consecutive_rejected_proposals" in (tr.test.agent_config or {}):
                 raise ValueError("max_consecutive_rejected_proposals is unsupported for single-sbatch DSE")
+            if (tr.test.agent_config or {}).get("max_parallelism", 1) != 1:
+                raise ValueError("Single-sbatch DSE supports only max_parallelism = 1")
 
     def get_sbatch_directives(self) -> list[str]:
         max_nodes, node_list = self.extract_sbatch_nodes_spec()
