@@ -149,3 +149,70 @@ metadata raise `TrajectoryLoadError` without returning a partial history.
 `trial.source` and `trial.row` identify CSV provenance. Loading never changes files. When all history artifacts are absent,
 `missing_ok=True` permits loading an empty history. A header-only history also
 loads as empty without that flag. Partial or corrupt histories still raise.
+Aliases to managed CSVs still read only complete steps and keep their metadata,
+including when the target CSV was renamed. Hard links without a matching commit
+marker raise `TrajectoryLoadError`.
+
+## Writing DSE Trajectories
+
+`Trajectory(iteration_dir=path)` starts with an in-memory history. Construction
+and queries do not create files or acquire writer ownership. The first valid
+`append()` starts recording and acquires its exclusive writer. Invalid first
+appends leave history files untouched. Read-only `Trajectory.load()` remains
+available while that writer exists. Overlapping appends through one writer are
+refused.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from cloudai.configurator import Trajectory
+
+with TemporaryDirectory() as directory:
+    writer = Trajectory(iteration_dir=Path(directory))
+    writer.append(step=1, action={"size": 4}, reward=2, observation=[2])
+    print(Trajectory.load(writer.output_path).records()[0].step)
+```
+
+| Constructor mode | Behavior |
+| --- | --- |
+| `"create"` (default) | First append creates a history; refuses existing initialized history. |
+| `"resume"` | Validates and continues committed history after its previous writer releases ownership. |
+| `"adopt"` | Validates markerless legacy history and establishes its commit boundary. |
+
+Resume and adoption preserve action fields when all recorded rows agree, without
+inventing observation names absent from the saved data.
+
+Each append writes the step to both CSVs, then marks it complete in
+`.trajectory.commit.json`. `Trajectory.load()` reads only complete steps; explicit
+resume discards unfinished writes. `metadata.csv` is created even when it
+contains only steps.
+
+Before adoption, stop and upgrade or retire all jobs that do not use the commit
+marker. Such writers ignore the lock and can append rows that recovery discards.
+They must never reopen a converted history; use a fresh output directory when
+rolling back to one of those versions.
+
+Replacements retain permission bits and, when supported, existing POSIX access ACLs. New files use
+normal filesystem ownership and ACL inheritance; adoption limits their permission
+bits to those of the existing CSVs.
+
+Crash recovery assumes an already durable output-directory path and a filesystem
+that honors file and directory synchronization.
+
+Retry identical values at the same step to acknowledge an interrupted append
+exactly once. A retry also completes interrupted updates to the history in memory.
+Pending values and the last step recorded by the same writer must
+match exactly on retry. Retrying the last step reopened by `resume` or `adopt`
+compares its integer step and saved CSV values. Step zero is accepted only for an
+identical retry of that reopened last step. Older steps and a second writer using
+this protocol are refused.
+
+Serialized gym adapters resolve to their original live owner within the creating
+process; reconstruction in another process is refused. A child cannot call
+`append()` on an inherited active writer.
+
+On import, `Trajectory` installs one set of Python `os.fork()` hooks. These close
+inherited writer lock descriptors, including while a writer starts. Forks
+bypassing these hooks, or initiated by signal handlers
+during writer operations, are unsupported.

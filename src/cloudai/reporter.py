@@ -274,8 +274,8 @@ class DSEReporter(Reporter):
 
             tr_root = self.results_root / tr.name / f"{tr.current_iteration}"
             trajectory = Trajectory.load(tr_root / Trajectory.file_name, missing_ok=True)
-            if not trajectory and not (tr_root / Trajectory.file_name).is_file():
-                logging.warning("No trajectory file found for %s in %s", tr.name, tr_root)
+            if not trajectory:
+                logging.warning("No committed trajectory records for %s in %s", tr.name, tr_root)
                 continue
 
             records = trajectory.records()
