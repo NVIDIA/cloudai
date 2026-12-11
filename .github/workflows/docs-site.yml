@@ -153,6 +153,28 @@ jobs:
             git -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' \
               push origin HEAD:release/docs
           fi
+      - name: Export production documentation PDF
+        if: github.event_name == 'release' && !github.event.release.prerelease && inputs.mode == 'production'
+        working-directory: source
+        env:
+          FERN_TOKEN: ${{ secrets.FERN_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pdf="cloudai-docs-${RELEASE_TAG}.pdf"
+          asset_ready=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" \
+            --jq ".assets[] | select(.name == \"$pdf\") | (.state == \"uploaded\" and .size > 0)")
+          if [[ "$asset_ready" == false ]]; then
+            printf '::error::Release asset %s is incomplete; delete it before retrying.\n' "$pdf" >&2
+            exit 1
+          fi
+          if [[ "$asset_ready" == true ]]; then
+            printf 'Preserved existing PDF: `%s`\n' "$pdf" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          env -u GH_TOKEN ../automation/fern/node_modules/.bin/fern docs export --format pdf --output "$pdf"
+          test -s "$pdf"
+          gh release upload "$RELEASE_TAG" "$pdf"
+          printf 'Attached PDF: `%s`\n' "$pdf" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain deployment configuration
         if: always()
         uses: actions/upload-artifact@v4

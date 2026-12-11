@@ -16,7 +16,12 @@ maintenance releases do not move the default backward. All published releases re
 
 Stable GitHub releases publish directly to production in one job. Review documentation beforehand
 using manual previews. The job resolves the tagged commit and reads the latest
-production version state, preserving published dev and other release versions.
+production version state, preserving published dev and other release versions. After a successful
+production publish, the workflow exports the live Fern site as `cloudai-docs-<tag>.pdf` and attaches
+it to that GitHub Release. Reruns preserve a completed, non-empty PDF with that name instead of
+replacing it. If a failed upload leaves an incomplete asset, delete that asset from the GitHub Release
+before rerunning the job.
+Published prereleases and manual publishes do not create release PDFs.
 
 ## Where version state lives
 
@@ -25,7 +30,8 @@ Its version entries pin source commit SHAs, which already contain the generated 
 It does not contain copies of pages. Do not merge this branch into development branches.
 
 Each production run reads the latest configuration, updates one entry, publishes, and only then
-commits the successful configuration to `release/docs`. Failed publishing leaves the registry
+commits the successful configuration to `release/docs` before exporting or uploading the release PDF.
+PDF failures leave the published configuration recorded. Failed publishing leaves the registry
 unchanged. If publication succeeds but saving the registry fails, rerun that job before starting
 another production deployment; the Git push and Fern publication are not one atomic operation.
 
@@ -42,7 +48,8 @@ Python generators or creates generated-documentation commits on source branches.
 ## One-time GitHub setup
 
 - Set the repository secret `FERN_TOKEN` for the `nvidia` organization. It serves both preview
-  and production publishing.
+  and production publishing, including the production PDF export.
+- The workflow's `GITHUB_TOKEN` needs `contents: write` to attach the PDF to the release.
 - `fern/docs.yml` uses `nvidia-cloudai.docs.buildwithfern.com/networking/cloudai`, following the NVIDIA sample
   naming convention, with public domain `docs.nvidia.com/networking/cloudai`. Coordinate activation of the
   public route with the Fern administrators.
