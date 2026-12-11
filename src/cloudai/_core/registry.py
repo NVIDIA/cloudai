@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import importlib
 import warnings
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, List, Set, Tuple, Type, cast
 
@@ -33,6 +34,24 @@ if TYPE_CHECKING:
     from .system import System
 
 RewardFunction = Callable[[List[float]], float]
+
+
+def _load_deferred_object(loader: Any) -> Any:
+    """Load an object from an entry point or ``module:attribute`` reference."""
+    if hasattr(loader, "load"):
+        return loader.load()
+    if not isinstance(loader, str) or ":" not in loader:
+        raise TypeError(f"Expected an entry point or 'module:attribute' reference, got {loader!r}.")
+
+    module_name, _, attribute_path = loader.partition(":")
+    value = importlib.import_module(module_name)
+    for attribute in attribute_path.split("."):
+        value = getattr(value, attribute)
+    return value
+
+
+def _loader_description(loader: Any) -> str:
+    return getattr(loader, "value", loader)
 
 
 class Singleton(type):
@@ -223,6 +242,23 @@ class Registry(metaclass=Singleton):
             raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
         self.agent_entrypoints_map[name] = value
 
+    def add_lazy_agent(self, name: str, import_path: str) -> None:
+        """
+        Register an agent with a deferred import path.
+
+        A unified extension registration replaces a legacy agent entry point
+        with the same name, which allows packages to migrate without exposing
+        duplicate agents. Other duplicate registrations still fail.
+        """
+        if name in self.agents_map:
+            raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
+        existing_loader = self.agent_entrypoints_map.get(name)
+        if existing_loader is not None and isinstance(existing_loader, str):
+            raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
+        if existing_loader is not None:
+            self.agent_entrypoints_map.pop(name)
+        self.add_entrypoint_agent(name, import_path)
+
     def has_agent(self, name: str) -> bool:
         """Return whether an agent is registered or available as a lazy entry point."""
         return name in self.agents_map or name in self.agent_entrypoints_map
@@ -239,14 +275,16 @@ class Registry(metaclass=Singleton):
         if name not in self.agent_entrypoints_map:
             raise KeyError(f"Agent '{name}' not found. Available agents: {self.agent_names()}")
 
-        ep = self.agent_entrypoints_map[name]
-        cls = ep.load()
+        loader = self.agent_entrypoints_map[name]
+        cls = _load_deferred_object(loader)
 
         from cloudai.configurator.base_agent import BaseAgent
 
         if not issubclass(cls, BaseAgent):
             warnings.warn(
-                f"Skipping entrypoint: {name} -> {ep.value} class={cls} (not a subclass of BaseAgent)", stacklevel=2
+                f"Skipping entrypoint: {name} -> {_loader_description(loader)} class={cls} "
+                "(not a subclass of BaseAgent)",
+                stacklevel=2,
             )
             raise TypeError(f"Entry point agent '{name}' resolved to {cls}, which is not a subclass of BaseAgent.")
 
@@ -298,6 +336,22 @@ class Registry(metaclass=Singleton):
             raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
         self.reward_function_entrypoints_map[name] = value
 
+    def add_lazy_reward_function(self, name: str, import_path: str) -> None:
+        """
+        Register a reward function with a deferred import path.
+
+        A unified extension registration replaces a legacy reward-function
+        entry point with the same name. Other duplicate registrations fail.
+        """
+        if name in self.reward_functions_map:
+            raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
+        existing_loader = self.reward_function_entrypoints_map.get(name)
+        if existing_loader is not None and isinstance(existing_loader, str):
+            raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
+        if existing_loader is not None:
+            self.reward_function_entrypoints_map.pop(name)
+        self.add_entrypoint_reward_function(name, import_path)
+
     def has_reward_function(self, name: str) -> bool:
         return name in self.reward_functions_map or name in self.reward_function_entrypoints_map
 
@@ -311,12 +365,13 @@ class Registry(metaclass=Singleton):
         if name not in self.reward_function_entrypoints_map:
             raise KeyError(f"Reward function '{name}' not found. Available functions: {self.reward_function_names()}")
 
-        ep = self.reward_function_entrypoints_map[name]
-        reward_function = cast(RewardFunction, ep.load())
+        loader = self.reward_function_entrypoints_map[name]
+        reward_function = cast(RewardFunction, _load_deferred_object(loader))
 
         if not callable(reward_function):
             warnings.warn(
-                f"Skipping entrypoint: {name} -> {ep.value} object={reward_function} (not callable)", stacklevel=2
+                f"Skipping entrypoint: {name} -> {_loader_description(loader)} object={reward_function} (not callable)",
+                stacklevel=2,
             )
             raise TypeError(
                 f"Entry point reward function '{name}' resolved to {reward_function}, which is not callable."
