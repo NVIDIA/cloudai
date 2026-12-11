@@ -212,7 +212,7 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
             return
 
         self.test_run.output_path.mkdir(parents=True, exist_ok=True)
-        config = toml.dumps(self.td.cmd_args.hicache)
+        config = toml.dumps(self.td.cmd_args.hicache, encoder=toml.TomlPathlibEncoder())
         (self.test_run.output_path / HICACHE_CONFIG_FILE_NAME).write_text(config)
 
     def _validate_multinode_worker(self, role: str, worker: WorkerConfig) -> None:
