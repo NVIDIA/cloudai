@@ -1,0 +1,41 @@
+# Antivirus container for the cloudai-release pipeline.
+#
+# Self-contained image so the AV step doesn't piggyback on the coverity
+# scanner's container. Tools it needs:
+#   * wget / tar / gzip   — pull and extract the GitHub release tarball.
+#   * openssh-clients     — /auto/GLIT/SCRIPTS/HELPERS/antivirus-scan.sh
+#                           SSHes to the GLIT backend.
+#   * util-linux          — gives us setpriv, which the scan step uses
+#                           to drop from root (Jenkins durable-task needs
+#                           root to initialize the workspace) to
+#                           swx-jenkins (uid 6213) so the scanner can
+#                           read swx-jenkins's ssh key over NFS without
+#                           root_squash blocking us.
+#
+# The swx-jenkins user gets baked into /etc/passwd here at image build
+# time, which replaces the runtime grep>>/etc/passwd shim the scan step
+# used to do.
+
+ARG REGISTRY=il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local
+FROM ${REGISTRY}/x86_64/rhel8.6/core:latest
+
+ARG _UID=6213
+ARG _GID=101
+ARG _LOGIN=swx-jenkins
+ARG _HOME=/var/home/${_LOGIN}
+ARG WEBREPO_URL=webrepo.gtm.nvidia.com
+
+# Point yum at the internal mirrors that the hpcx/rhel8.6 base
+# already expects (same recipe as HPCX_PLUS_BUILD's Dockerfile.rhel8.6).
+RUN sed -i "s|http://webrepo|http://${WEBREPO_URL}|;s|mirrorlist|#mirrorlist|;s|#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|" /etc/yum.repos.d/* && \
+    yum makecache && \
+    yum install --allowerasing -y \
+        wget tar gzip openssh-clients util-linux && \
+    yum clean all && \
+    rm -rf /var/cache/yum
+
+# Pre-bake swx-jenkins so ssh's getpwuid(6213) returns immediately
+# without a runtime /etc/passwd shim in the step.
+RUN mkdir -p ${_HOME} && \
+    groupadd -f -g ${_GID} ${_LOGIN} && \
+    useradd -u ${_UID} -g ${_GID} -s /bin/bash -m -d ${_HOME} ${_LOGIN}
