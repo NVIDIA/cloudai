@@ -20,7 +20,7 @@ import copy
 import logging
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import toml
 
@@ -43,6 +43,8 @@ def case_name(tr: TestRun) -> str:
 
 class Reporter(ABC):
     """Abstract base class for all reporters."""
+
+    skip_on_dry_run: ClassVar[bool] = False  # set on reporters that publish results beyond the results directory
 
     def __init__(self, system: System, test_scenario: TestScenario, results_root: Path, config: ReportConfig) -> None:
         self.system = system
