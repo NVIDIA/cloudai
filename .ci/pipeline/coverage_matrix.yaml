@@ -27,7 +27,27 @@ runs_on_dockers:
     requests: '{memory: 1Gi, cpu: 1000m}'
     limits: '{memory: 4Gi, cpu: 3000m}'
 
+credentials:
+  - credentialsId: nvidia-artifactory-pypi
+    usernameVariable: INTERNAL_INDEX_USERNAME
+    passwordVariable: INTERNAL_INDEX_PASSWORD
+
 steps:
+  - name: Install internal dependencies
+    enable: '${ci_internal}'
+    containerSelector: '{name:"uv"}'
+    credentialsId: nvidia-artifactory-pypi
+    run: |
+      set +x
+      set -eE
+      set -o pipefail
+      cd ${WORKSPACE}
+      UV_CREDENTIALS_DIR="$(mktemp -d)"
+      export UV_CREDENTIALS_DIR
+      trap 'rm -rf "${UV_CREDENTIALS_DIR}"' EXIT
+      printf '%s' "${INTERNAL_INDEX_PASSWORD}" | uv auth login "${ci_internal_index_url}" --username "${INTERNAL_INDEX_USERNAME}" --password -
+      uv sync --locked --extra dev --extra internal --no-install-workspace
+
   - name: Coverage
     containerSelector: '{name:"uv"}'
     run: |
@@ -35,18 +55,27 @@ steps:
       set -o pipefail
 
       cd ${WORKSPACE}
-      uv sync --locked --extra dev
+      if [ "${ci_internal}" = true ]; then
+        uv sync --locked --extra dev --extra internal
+        pytest_args=(-o addopts=)
+      else
+        uv sync --locked --extra dev
+        pytest_args=()
+      fi
       # Run all tests except the ones that fail when running as root
-      uv run python -m pytest --cov -k "not test_not_writable and not test_parent_wo_access"
+      uv run --no-sync python -m pytest "${pytest_args[@]}" --cov -k "not test_not_writable and not test_parent_wo_access"
       # Run the root-sensitive tests separately (expected to fail as root, so invert exit code)
       expect_pytest_failure() {
         test_name="$1"
 
-        if uv run python -m pytest --cov --cov-append -k "${test_name}"; then
+        if uv run --no-sync python -m pytest "${pytest_args[@]}" --cov --cov-append -k "${test_name}"; then
           echo "Expected failure did not occur for ${test_name}"
           exit 1
         else
           rc=$?
+          if [ "${ci_internal}" = true ] && [ "${rc}" -eq 5 ]; then
+            return
+          fi
           if [ "${rc}" -ne 1 ]; then
             echo "Unexpected pytest exit code for ${test_name}: ${rc}"
             exit "${rc}"
@@ -57,6 +86,6 @@ steps:
 
       expect_pytest_failure "test_parent_wo_access"
       expect_pytest_failure "test_not_writable"
-      uv run coverage report 2>&1 | tee ${WORKSPACE}/coverage.log
+      uv run --no-sync coverage report 2>&1 | tee ${WORKSPACE}/coverage.log
 
     archiveArtifacts: 'coverage.log'

@@ -66,3 +66,13 @@ Jenkins-side action, and all are one-time:
 
 Do not edit the jobs through the Jenkins web UI — changes are overwritten on
 the next update.
+
+### Internal Python dependencies
+
+Projects that enable internal coverage set `ci_internal=true` and
+`ci_internal_index_url` in their Jenkins job configuration. They declare an
+`internal` optional extra in `pyproject.toml`. The coverage job installs it
+using the `nvidia-artifactory-pypi` Jenkins credential and includes tests
+excluded by the project's default pytest options. The public CloudAI job does
+not enable that step. The credentialed install can run dependency build code;
+only run it for revisions trusted to access that credential.
