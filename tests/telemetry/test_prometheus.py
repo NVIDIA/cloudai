@@ -110,6 +110,30 @@ def test_counter_without_query_is_a_metric_name() -> None:
     assert cfg.query_of("nvlink_tx") == ("sum by (source) (nvl)", "source")
 
 
+@pytest.mark.parametrize(
+    "counter,nodes,query",
+    [
+        ("tx", ["node01", "node02"], 'tx{host=~"node01|node02"}'),
+        ("tx", ["n1.cluster"], 'tx{host=~"n1[.]cluster"}'),
+        ("tx", [], "tx"),
+        ("tx", ['n1"} or up{'], "tx"),  # a name that cannot be a node is never put into a query
+        ("tx_bps", ["node01", "node02"], 'rate(tx{host=~"node01|node02"}[1s]) * 8'),
+        ("tx_bps", [], 'rate(tx{host=~".*"}[1s]) * 8'),
+        ("nvlink_tx", ["node01"], "sum by (source) (nvl)"),  # no placeholder: the store returns all nodes
+    ],
+)
+def test_query_asks_for_the_nodes_of_the_job(counter: str, nodes: list[str], query: str) -> None:
+    cfg = config(
+        counters=["tx", "tx_bps", "nvlink_tx"],
+        queries={
+            "tx_bps": 'rate(tx{host=~"$nodes"}[1s]) * 8',
+            "nvlink_tx": {"query": "sum by (source) (nvl)", "node_label": "source"},
+        },
+    )
+
+    assert cfg.query_for_nodes(counter, nodes) == query
+
+
 def test_collect_saves_responses_as_returned(tmp_path: Path) -> None:
     source = PrometheusTelemetrySource("prom", config(queries={"tx": "rate(tx[1s])"}), tmp_path)
     store = Store()
@@ -172,7 +196,7 @@ def test_failed_query_leaves_no_counter_file(tmp_path: Path, response: Any, erro
     store = Store()
 
     def post(url: str, data: dict[str, str], timeout: float) -> Mock:
-        if data["query"] == "tx":
+        if data["query"].startswith("tx{"):
             if isinstance(response, Exception):
                 raise response
             return response
