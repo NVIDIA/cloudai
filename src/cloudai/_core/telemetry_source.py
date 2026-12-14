@@ -25,6 +25,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from cloudai.models.telemetry import TelemetryConfig
 
+# Written to <run directory>/telemetry/ by the system: when the workload started and ended, on how many nodes.
+TELEMETRY_WINDOW_FILE = "window.toml"
+
 
 @dataclass(frozen=True)
 class TelemetrySample:

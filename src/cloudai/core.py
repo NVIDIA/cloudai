@@ -50,7 +50,7 @@ from ._core.registry import Registry
 from ._core.report_generation_strategy import ReportGenerationStrategy
 from ._core.runner import Runner
 from ._core.system import System
-from ._core.telemetry_source import TelemetrySample, TelemetrySource
+from ._core.telemetry_source import TELEMETRY_WINDOW_FILE, TelemetrySample, TelemetrySource
 from ._core.test_scenario import (
     METRIC_ERROR,
     ConfigPaths,
@@ -82,6 +82,7 @@ from .util.object_store import ObjectStore, S3ObjectStore, UploadStats
 
 __all__ = [
     "METRIC_ERROR",
+    "TELEMETRY_WINDOW_FILE",
     "BaseAgent",
     "BaseAgentConfig",
     "BaseInstaller",

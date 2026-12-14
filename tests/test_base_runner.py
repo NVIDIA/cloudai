@@ -29,6 +29,7 @@ from cloudai.core import (
     JobStatusResult,
     JobSubmissionError,
     System,
+    TelemetryConfig,
     TestDefinition,
     TestDependency,
     TestRun,
@@ -415,3 +416,33 @@ class TestSubmitAndShutdown:
 
         assert [call.args[0].test_run for call in kill.call_args_list] == [tr_main, tr_other]
         assert runner.shutting_down
+
+
+@pytest.mark.parametrize(
+    "mode,enable,collected,warns",
+    [
+        ("run", True, False, True),
+        ("run", True, True, False),
+        ("run", False, False, False),
+        ("dry-run", True, False, False),
+    ],
+)
+def test_enabled_telemetry_that_was_not_collected_is_reported(
+    slurm_system: SlurmSystem,
+    test_scenario: TestScenario,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    enable: bool,
+    collected: bool,
+    warns: bool,
+):
+    runner = MyRunner(mode, slurm_system, test_scenario, slurm_system.output_path)
+    tr = test_scenario.test_runs[0]
+    tr.telemetry = {"nvidia_smi": TelemetryConfig(enable=enable, counters=["power.draw"])}
+    if collected:
+        (tr.output_path / "telemetry").mkdir(parents=True)
+
+    with caplog.at_level("WARNING"):
+        runner.handle_job_completion(BaseJob(tr, 0))
+
+    assert ("Telemetry (nvidia_smi) is enabled for tr-name, but nothing was collected" in caplog.text) is warns

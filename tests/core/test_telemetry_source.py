@@ -62,3 +62,13 @@ def test_update_telemetry_source(registry: Registry) -> None:
     registry.add_telemetry_source("my", MySource, TelemetryConfig)
     registry.update_telemetry_source("my", Another, TelemetryConfig)
     assert registry.telemetry_sources["my"] is Another
+
+
+def test_registry_creates_the_source_of_a_table(registry: Registry, tmp_path: Path) -> None:
+    registry.add_telemetry_source("my", MySource, TelemetryConfig)
+
+    by_name = registry.telemetry_source("my", TelemetryConfig(), tmp_path)
+    by_type = registry.telemetry_source("other", TelemetryConfig(type="my"), tmp_path)
+
+    assert isinstance(by_name, MySource) and isinstance(by_type, MySource)
+    assert by_type.output_dir == tmp_path / "telemetry" / "other"

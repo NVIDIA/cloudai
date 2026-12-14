@@ -14,6 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+import subprocess
 from pathlib import Path
 from typing import List, Optional
 from unittest.mock import Mock, patch
@@ -474,17 +476,19 @@ def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
         "gpus": NvidiaSmiTelemetryConfig(type="nvidia_smi", enable=True, counters=["utilization.gpu"]),
     }
     telemetry = tr.output_path.absolute() / "telemetry"
-    (telemetry / "nvidia_smi").mkdir(parents=True)
-    (telemetry / "nvidia_smi" / "node-stale.csv").write_text("left by an earlier run")
 
     lines = write_sbatch(strategy_fixture)
 
     date = "$(date +%Y-%m-%dT%H:%M:%S.%3N%:z)"
     srun = "srun --export=ALL --mpi=none --overlap -N2 --ntasks=2 --ntasks-per-node=1"
-    start = lines.index("CLOUDAI_TELEMETRY_PIDS=()")
+    start = lines.index(f"rm -rf {telemetry}")
     assert lines[start - 1] == ""
     assert "slurm-metadata.sh" in lines[start - 2]
     assert lines[start:] == [
+        f"rm -rf {telemetry}",
+        f"mkdir -p {telemetry}/nvidia_smi {telemetry}/gpus",
+        f'echo "num_nodes = 2" > {telemetry}/window.toml',
+        f'cloudai_telemetry_mark() {{ local rc=$?; echo "$1 = {date}" >> {telemetry}/window.toml; return $rc; }}',
         "CLOUDAI_TELEMETRY_PIDS=()",
         f"{srun} --output={telemetry}/nvidia_smi/node-%N.csv --error={telemetry}/nvidia_smi/node-%N.err "
         "nvidia-smi --query-gpu=timestamp,index,uuid,power.draw --format=csv -lms 500 "
@@ -494,18 +498,79 @@ def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
         "nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu --format=csv -lms 1000 "
         f"2>>{telemetry}/gpus/srun.err &",
         "CLOUDAI_TELEMETRY_PIDS+=($!)",
-        f'echo "start = {date}" > {telemetry}/window.toml',
+        "for _ in $(seq 60); do",
+        f"    [ \"$(find {telemetry} -name 'node-*.csv' -size +0c | wc -l)\" -ge 4 ] && break",
+        "    sleep 0.5",
+        "done",
         "",
+        "(",
+        "cloudai_telemetry_mark start",
         "srun workload",
+        "cloudai_telemetry_mark end",
+        ")",
         "",
         "CLOUDAI_WORKLOAD_RC=$?",
-        f'echo "end = {date}" >> {telemetry}/window.toml',
+        f"grep -q '^end = ' {telemetry}/window.toml || cloudai_telemetry_mark end",
         'kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
         'wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
         "exit $CLOUDAI_WORKLOAD_RC",
     ]
-    assert (telemetry / "gpus").is_dir()
-    assert not (telemetry / "nvidia_smi" / "node-stale.csv").exists()
+    assert not telemetry.exists(), "generating a script must not touch the run directory's telemetry"
+
+
+def test_telemetry_window_leaves_out_pre_and_post_test(strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path):
+    tr = strategy_fixture.test_run
+    tr.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
+    tr.pre_test = TestScenario(name="pre", test_runs=[make_test_run("pre", tmp_path)])
+    tr.post_test = TestScenario(name="post", test_runs=[make_test_run("post", tmp_path)])
+
+    strategy_fixture.gen_exec_command()
+    lines = (tr.output_path / "cloudai_sbatch_script.sh").read_text().splitlines()
+
+    start, end = lines.index("    cloudai_telemetry_mark start"), lines.index("    cloudai_telemetry_mark end")
+    assert lines[start - 1] == "if [ $PRE_TEST_SUCCESS -eq 1 ]; then"
+    assert not any("_test/" in line for line in lines[start:end])
+    assert any("/post_test/" in line for line in lines[end:])
+    assert sum("cloudai_telemetry_mark start" in line for line in lines) == 1
+
+
+@pytest.mark.parametrize(
+    "workload,exit_code,ends",
+    [("srun workload", 0, 1), ("(exit 5)", 5, 1), ("srun workload\nexit 3", 3, 1)],
+    ids=["success", "failure", "exit in the workload block"],
+)
+def test_generated_script_closes_the_window_and_keeps_the_exit_code(
+    strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path, workload: str, exit_code: int, ends: int
+):
+    tr = strategy_fixture.test_run
+    tr.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
+    strategy_fixture._write_sbatch_script(workload)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # Stands in for srun: writes a first sample for both nodes of a sampler step and does nothing else.
+    srun = bin_dir / "srun"
+    srun.write_text(
+        "#!/bin/bash\n"
+        'for arg in "$@"; do case "$arg" in --output=*node-%N.csv) out="${arg#--output=}"; '
+        'echo sample > "${out/\\%N/node1}"; echo sample > "${out/\\%N/node2}";; esac; done\n'
+    )
+    srun.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", str(tr.output_path / "cloudai_sbatch_script.sh")],
+        env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert result.returncode == exit_code, result.stderr
+    window = (tr.output_path / "telemetry" / "window.toml").read_text().splitlines()
+    assert [line.split(" = ")[0] for line in window] == ["num_nodes", "start", *["end"] * ends]
+    assert sorted(path.name for path in (tr.output_path / "telemetry" / "nvidia_smi").glob("*.csv")) == [
+        "node-node1.csv",
+        "node-node2.csv",
+    ]
 
 
 def test_telemetry_sampler_follows_nodelist_and_extra_srun_args(slurm_system: SlurmSystem, testrun_fixture: TestRun):
