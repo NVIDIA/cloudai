@@ -51,6 +51,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
     CONTAINER_MOUNT_HF_HOME = "/cloudai_install/huggingface"
     TELEMETRY_DATE_CMD = "date +%Y-%m-%dT%H:%M:%S.%3N%:z"  # a TOML datetime, so the window file parses as is
     TELEMETRY_MARK = "cloudai_telemetry_mark"
+    TELEMETRY_STEP_PREFIX = "cloudai-telemetry-"
     TELEMETRY_START_TIMEOUT_S = 30
 
     def __init__(self, system: System, test_run: TestRun) -> None:
@@ -409,6 +410,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
 
         output_dirs = [source.output_dir.absolute() for source in sources]
         lines = [
+            "# Telemetry: sample counters on every node, in the background, until the end of this script.",
             f"rm -rf {telemetry_path}",  # never read counters left by an earlier run
             f"mkdir -p {' '.join(str(output_dir) for output_dir in output_dirs)}",
             f'echo "num_nodes = {num_nodes}" > {window_path}',
@@ -418,15 +420,19 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
             "CLOUDAI_TELEMETRY_PIDS=()",
         ]
         for source, output_dir in zip(sources, output_dirs, strict=True):
+            # "srun ... &" starts a step of this job without waiting for it. --overlap lets it share the nodes
+            # with the workload's step, and the step name is how the end of the script finds it again.
             sampler = " ".join(
                 [
                     *srun_prefix,
+                    f"--job-name={self.TELEMETRY_STEP_PREFIX}{source.name}",
                     f"--output={output_dir / 'node-%N.csv'}",
                     f"--error={output_dir / 'node-%N.err'}",
                     str(source.node_command()),
                 ]
             )
             # srun reports the cancelled sampler step on its own stderr; keep that out of the job's stderr.
+            # $! is the PID of that srun: the end of the script waits for it, and signals it if Slurm cannot be asked.
             lines.extend([f"{sampler} 2>>{output_dir / 'srun.err'} &", "CLOUDAI_TELEMETRY_PIDS+=($!)"])
         started = f"find {telemetry_path} -name 'node-*.csv' -size +0c | wc -l"
         lines.extend(
@@ -442,11 +448,26 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
     def _telemetry_stop_cmd(self) -> str:
         """Close the workload window if the workload did not, stop the samplers and keep the workload's exit code."""
         window_path = self.test_run.output_path.absolute() / "telemetry" / TELEMETRY_WINDOW_FILE
+        sampler_steps = (
+            'squeue --noheader --steps --job "$SLURM_JOB_ID" --format="%i %j" 2>/dev/null '
+            f"| awk '$2 ~ /^{self.TELEMETRY_STEP_PREFIX}/ {{ print $1 }}'"
+        )
         return "\n".join(
             [
+                "# Telemetry: stop the samplers. The job must end with the exit code of the workload block above,",
+                "# not with the one of the commands below, so it is saved first and used for the final exit.",
                 "CLOUDAI_WORKLOAD_RC=$?",
+                # The workload writes "end" itself; it is missing if the block exited before reaching that line.
                 f"grep -q '^end = ' {window_path} || {self.TELEMETRY_MARK} end",
-                'kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+                # The samplers never end on their own. Ask Slurm to end their steps; if the steps cannot be listed,
+                # signal the sruns instead, which makes each srun end its step.
+                f"CLOUDAI_TELEMETRY_STEPS=$({sampler_steps})",
+                'if [ -n "$CLOUDAI_TELEMETRY_STEPS" ]; then',
+                "    scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null",
+                "else",
+                '    kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+                "fi",
+                # The sruns return once their steps are gone, which is when the sample files are complete.
                 'wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
                 "exit $CLOUDAI_WORKLOAD_RC",
             ]

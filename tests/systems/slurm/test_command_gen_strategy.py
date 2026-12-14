@@ -481,20 +481,23 @@ def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
 
     date = "$(date +%Y-%m-%dT%H:%M:%S.%3N%:z)"
     srun = "srun --export=ALL --mpi=none --overlap -N2 --ntasks=2 --ntasks-per-node=1"
-    start = lines.index(f"rm -rf {telemetry}")
+    start = lines.index(f"rm -rf {telemetry}") - 1
     assert lines[start - 1] == ""
     assert "slurm-metadata.sh" in lines[start - 2]
     assert lines[start:] == [
+        "# Telemetry: sample counters on every node, in the background, until the end of this script.",
         f"rm -rf {telemetry}",
         f"mkdir -p {telemetry}/nvidia_smi {telemetry}/gpus",
         f'echo "num_nodes = 2" > {telemetry}/window.toml',
         f'cloudai_telemetry_mark() {{ local rc=$?; echo "$1 = {date}" >> {telemetry}/window.toml; return $rc; }}',
         "CLOUDAI_TELEMETRY_PIDS=()",
-        f"{srun} --output={telemetry}/nvidia_smi/node-%N.csv --error={telemetry}/nvidia_smi/node-%N.err "
+        f"{srun} --job-name=cloudai-telemetry-nvidia_smi "
+        f"--output={telemetry}/nvidia_smi/node-%N.csv --error={telemetry}/nvidia_smi/node-%N.err "
         "nvidia-smi --query-gpu=timestamp,index,uuid,power.draw --format=csv -lms 500 "
         f"2>>{telemetry}/nvidia_smi/srun.err &",
         "CLOUDAI_TELEMETRY_PIDS+=($!)",
-        f"{srun} --output={telemetry}/gpus/node-%N.csv --error={telemetry}/gpus/node-%N.err "
+        f"{srun} --job-name=cloudai-telemetry-gpus "
+        f"--output={telemetry}/gpus/node-%N.csv --error={telemetry}/gpus/node-%N.err "
         "nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu --format=csv -lms 1000 "
         f"2>>{telemetry}/gpus/srun.err &",
         "CLOUDAI_TELEMETRY_PIDS+=($!)",
@@ -509,9 +512,17 @@ def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
         "cloudai_telemetry_mark end",
         ")",
         "",
+        "# Telemetry: stop the samplers. The job must end with the exit code of the workload block above,",
+        "# not with the one of the commands below, so it is saved first and used for the final exit.",
         "CLOUDAI_WORKLOAD_RC=$?",
         f"grep -q '^end = ' {telemetry}/window.toml || cloudai_telemetry_mark end",
-        'kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+        'CLOUDAI_TELEMETRY_STEPS=$(squeue --noheader --steps --job "$SLURM_JOB_ID" --format="%i %j" 2>/dev/null '
+        "| awk '$2 ~ /^cloudai-telemetry-/ { print $1 }')",
+        'if [ -n "$CLOUDAI_TELEMETRY_STEPS" ]; then',
+        "    scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null",
+        "else",
+        '    kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+        "fi",
         'wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
         "exit $CLOUDAI_WORKLOAD_RC",
     ]
@@ -535,12 +546,12 @@ def test_telemetry_window_leaves_out_pre_and_post_test(strategy_fixture: SlurmCo
 
 
 @pytest.mark.parametrize(
-    "workload,exit_code,ends",
-    [("srun workload", 0, 1), ("(exit 5)", 5, 1), ("srun workload\nexit 3", 3, 1)],
-    ids=["success", "failure", "exit in the workload block"],
+    "workload,exit_code,steps_listed",
+    [("srun workload", 0, True), ("(exit 5)", 5, True), ("srun workload\nexit 3", 3, True), ("(exit 5)", 5, False)],
+    ids=["success", "failure", "exit in the workload block", "steps cannot be listed"],
 )
 def test_generated_script_closes_the_window_and_keeps_the_exit_code(
-    strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path, workload: str, exit_code: int, ends: int
+    strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path, workload: str, exit_code: int, steps_listed: bool
 ):
     tr = strategy_fixture.test_run
     tr.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
@@ -555,6 +566,13 @@ def test_generated_script_closes_the_window_and_keeps_the_exit_code(
         'echo sample > "${out/\\%N/node1}"; echo sample > "${out/\\%N/node2}";; esac; done\n'
     )
     srun.chmod(0o755)
+    squeue = bin_dir / "squeue"
+    steps = "echo '7.0 workload'; echo '7.1 cloudai-telemetry-nvidia_smi'" if steps_listed else "exit 1"
+    squeue.write_text(f"#!/bin/bash\n{steps}\n")
+    squeue.chmod(0o755)
+    scancel = bin_dir / "scancel"
+    scancel.write_text(f'#!/bin/bash\necho "$@" > {tmp_path}/scancelled\n')
+    scancel.chmod(0o755)
 
     result = subprocess.run(
         ["bash", str(tr.output_path / "cloudai_sbatch_script.sh")],
@@ -566,7 +584,11 @@ def test_generated_script_closes_the_window_and_keeps_the_exit_code(
 
     assert result.returncode == exit_code, result.stderr
     window = (tr.output_path / "telemetry" / "window.toml").read_text().splitlines()
-    assert [line.split(" = ")[0] for line in window] == ["num_nodes", "start", *["end"] * ends]
+    assert [line.split(" = ")[0] for line in window] == ["num_nodes", "start", "end"]
+    if steps_listed:
+        assert (tmp_path / "scancelled").read_text() == "--signal=TERM 7.1\n"
+    else:
+        assert not (tmp_path / "scancelled").exists()
     assert sorted(path.name for path in (tr.output_path / "telemetry" / "nvidia_smi").glob("*.csv")) == [
         "node-node1.csv",
         "node-node2.csv",
