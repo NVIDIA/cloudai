@@ -45,6 +45,7 @@ class TelemetrySource(ABC):
 
     A source keeps its raw output in ``<run directory>/telemetry/<name>/`` and knows how to parse it. Live sources
     return a command from ``node_command`` that the system runs on every job node while the workload runs.
+    Post-mortem sources override ``collect_after_job`` to fetch the counters from a store once the job has ended.
     """
 
     def __init__(self, name: str, config: TelemetryConfig, run_path: Path) -> None:
@@ -60,6 +61,16 @@ class TelemetrySource(ABC):
     def node_command(self) -> str | None:
         """Return the per-node sampling command writing raw samples to stdout, or None if not a live source."""
         return None
+
+    def collect_after_job(self, nodes: list[str], start: datetime, end: datetime) -> None:  # noqa: B027
+        """
+        Fetch the counters of a finished job into ``output_dir``; does nothing unless a source overrides it.
+
+        Args:
+            nodes: Names of the nodes the job ran on.
+            start: Start of the workload window, with a time zone.
+            end: End of the workload window, with a time zone.
+        """
 
     @abstractmethod
     def samples(self, counter: str) -> list[TelemetrySample]:

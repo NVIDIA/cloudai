@@ -181,3 +181,43 @@ def test_slurm_output_unknown_timing_and_metric_failure(
     }
     assert runner._output_timestamp(timestamp) is None
     assert "broken metrics" in caplog.text
+
+
+@pytest.mark.parametrize("mode,collected", [("run", True), ("dry-run", False)])
+def test_telemetry_is_collected_after_the_job(
+    tmp_path: pathlib.Path, base_tr: cloudai.core.TestRun, slurm_system: SlurmSystem, mode: str, collected: bool
+) -> None:
+    runner = SlurmRunner(mode, slurm_system, cloudai.core.TestScenario(name="scenario", test_runs=[base_tr]), tmp_path)
+    base_tr.output_path.mkdir(parents=True)
+    job = SlurmJob(base_tr, id=123)
+    metadata = SlurmStepMetadata(
+        job_id=123,
+        step_id="",
+        name="job",
+        state="COMPLETED",
+        exit_code="0:0",
+        elapsed_time_sec=3,
+        start_time="2026-01-02T03:04:05Z",
+        end_time="2026-01-02T03:04:08",
+        submit_line="sbatch run.sh",
+    )
+    with (
+        mock.patch.object(SlurmSystem, "complete_job", return_value=["node01"]),
+        mock.patch.object(SlurmSystem, "get_job_status", return_value=[metadata]),
+        mock.patch.object(
+            runner,
+            "get_cmd_gen_strategy",
+            return_value=mock.Mock(gen_srun_command=lambda: "srun cmd", generate_test_command=lambda: ["cmd"]),
+        ),
+        mock.patch("cloudai.systems.slurm.slurm_runner.collect_telemetry_after_job") as collect,
+    ):
+        runner.on_job_completion(job)
+
+    if not collected:
+        collect.assert_not_called()
+        return
+    (tr, nodes, (start, end)), _ = collect.call_args
+    assert (tr, nodes) == (base_tr, ["node01"])
+    assert start == datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
+    # Slurm accounting may report times without a zone; they are read as local time.
+    assert end == datetime.datetime(2026, 1, 2, 3, 4, 8).astimezone()
