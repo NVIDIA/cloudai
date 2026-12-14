@@ -138,6 +138,7 @@ class TestInDryRun:
             output_dir=tmp_path,
             enable_cache_without_check=False,
             single_sbatch=False,
+            experiment_id=None,
             log_file="debug.log",
         )
         with (
