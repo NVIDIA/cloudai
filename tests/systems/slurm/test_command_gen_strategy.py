@@ -24,7 +24,7 @@ import pytest
 
 from cloudai.core import GitRepo, TestRun, TestScenario
 from cloudai.systems.slurm import SlurmCommandGenStrategy, SlurmSystem
-from cloudai.telemetry import NvidiaSmiTelemetryConfig
+from cloudai.telemetry import NvidiaSmiTelemetryConfig, PrometheusTelemetryConfig
 from cloudai.workloads.nccl_test import NCCLCmdArgs, NCCLTestDefinition
 
 
@@ -467,6 +467,41 @@ def test_sbatch_is_unchanged_without_enabled_telemetry(strategy_fixture: SlurmCo
     assert write_sbatch(strategy_fixture) == baseline
     assert baseline[-1] == "srun workload"
     assert not (strategy_fixture.test_run.output_path / "telemetry").exists()
+
+
+def test_sbatch_records_only_the_window_for_post_mortem_telemetry(strategy_fixture: SlurmCommandGenStrategy):
+    tr = strategy_fixture.test_run
+    tr.telemetry = {
+        "prom": PrometheusTelemetryConfig(
+            type="prometheus", enable=True, url="http://prom:9090", node_label="host", counters=["tx"]
+        )
+    }
+    telemetry = tr.output_path.absolute() / "telemetry"
+
+    lines = write_sbatch(strategy_fixture)
+
+    date = "$(date +%Y-%m-%dT%H:%M:%S.%3N%:z)"
+    start = lines.index(f"rm -rf {telemetry}") - 1
+    assert "slurm-metadata.sh" in lines[start - 2]
+    assert lines[start:] == [
+        "# Telemetry: record when the workload starts and ends.",
+        f"rm -rf {telemetry}",
+        f"mkdir -p {telemetry}",
+        f'echo "num_nodes = 2" > {telemetry}/window.toml',
+        f'cloudai_telemetry_mark() {{ local rc=$?; echo "$1 = {date}" >> {telemetry}/window.toml; return $rc; }}',
+        "",
+        "(",
+        "cloudai_telemetry_mark start",
+        "srun workload",
+        "cloudai_telemetry_mark end",
+        ")",
+        "",
+        "# Telemetry: close the workload window. The job must end with the exit code of the workload block above,",
+        "# not with the one of the commands below, so it is saved first and used for the final exit.",
+        "CLOUDAI_WORKLOAD_RC=$?",
+        f"grep -q '^end = ' {telemetry}/window.toml || cloudai_telemetry_mark end",
+        "exit $CLOUDAI_WORKLOAD_RC",
+    ]
 
 
 def test_telemetry_window_leaves_out_pre_and_post_test(strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path):

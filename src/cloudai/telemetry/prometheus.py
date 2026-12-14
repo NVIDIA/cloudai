@@ -1,0 +1,183 @@
+# SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import cast
+
+import requests
+import toml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing_extensions import Self
+
+from cloudai.core import TelemetryConfig, TelemetrySample, TelemetrySource
+
+COLLECTION_FILE = "collection.toml"
+ERRORS_FILE = "errors.txt"
+COUNTER_NAME = re.compile(r"[A-Za-z_:][A-Za-z0-9_:]*")
+MIN_COVERAGE = 0.95
+
+
+class PrometheusQuery(BaseModel):
+    """A PromQL expression for one counter, with its own node label if it differs from the table's."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str
+    node_label: str | None = None
+
+
+class PrometheusTelemetryConfig(TelemetryConfig):
+    """Configuration of the ``prometheus`` telemetry source."""
+
+    url: str
+    """Base URL of a server that implements the Prometheus HTTP API."""
+    node_label: str
+    """Label that holds the node name of a series."""
+    queries: dict[str, str | PrometheusQuery] = Field(default_factory=dict)
+    """PromQL expressions by counter name. A counter without an entry is queried as a metric of that name."""
+    settle_s: float = Field(default=0, ge=0)
+    """How long after the end of the workload the store needs to hold all of its samples."""
+    max_samples_per_query: int = Field(default=10000, gt=0)
+    """Most points per series asked for in one request; longer windows are split into several requests."""
+    timeout_s: float = Field(default=60, gt=0)
+
+    @field_validator("counters")
+    @classmethod
+    def check_counter_names(cls, value: list[str]) -> list[str]:
+        for counter in value:
+            if not COUNTER_NAME.fullmatch(counter):
+                raise ValueError(f"'{counter}' is not a valid Prometheus metric name.")
+        return value
+
+    @model_validator(mode="after")
+    def check_queries_are_counters(self) -> Self:
+        unknown = sorted(set(self.queries) - set(self.counters))
+        if unknown:
+            raise ValueError(f"Queries without a counter of the same name: {', '.join(unknown)}.")
+        return self
+
+    def query_of(self, counter: str) -> tuple[str, str]:
+        """Return the PromQL expression and the node label of a counter."""
+        query = self.queries.get(counter, counter)
+        if isinstance(query, PrometheusQuery):
+            return query.query, query.node_label or self.node_label
+        return query, self.node_label
+
+
+class PrometheusTelemetrySource(TelemetrySource):
+    """
+    Counters queried from a Prometheus-compatible store after the job has ended.
+
+    Each counter is one ``query_range`` over the workload window at a step of ``interval_ms``. The raw output is
+    ``<counter>.jsonl`` with one response per line, as the store returned it. Series of nodes outside the job
+    are ignored when the responses are parsed.
+    """
+
+    def collect_after_job(self, nodes: list[str], start: datetime, end: datetime) -> None:
+        config = cast(PrometheusTelemetryConfig, self.config)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        with (self.output_dir / COLLECTION_FILE).open("w") as collection_file:
+            toml.dump({"start": start, "end": end, "nodes": nodes}, collection_file)
+
+        settle = (end + timedelta(seconds=config.settle_s) - datetime.now(end.tzinfo)).total_seconds()
+        if settle > 0:
+            time.sleep(settle)
+
+        errors: list[str] = []
+        for counter in config.counters:
+            try:
+                self._collect_counter(config, counter, start, end)
+            except Exception as e:  # also a response too large to hold in memory must not stop the other counters
+                self._counter_path(counter).unlink(missing_ok=True)  # a partial file must not be read as complete
+                errors.append(f"{counter}: {str(e) or type(e).__name__}")
+        if errors:
+            (self.output_dir / ERRORS_FILE).write_text("\n".join(errors) + "\n")
+            raise RuntimeError("; ".join(errors))
+
+    def _counter_path(self, counter: str) -> Path:
+        return self.output_dir / f"{counter}.jsonl"
+
+    def _collect_counter(self, config: PrometheusTelemetryConfig, counter: str, start: datetime, end: datetime) -> None:
+        query, _ = config.query_of(counter)
+        step = timedelta(milliseconds=config.interval_ms)
+        with self._counter_path(counter).open("w") as counter_file:
+            chunk_start = start
+            while chunk_start <= end:
+                chunk_end = min(chunk_start + step * (config.max_samples_per_query - 1), end)
+                response = requests.post(
+                    f"{config.url.rstrip('/')}/api/v1/query_range",
+                    data={
+                        "query": query,
+                        "start": f"{chunk_start.timestamp():.3f}",
+                        "end": f"{chunk_end.timestamp():.3f}",
+                        "step": f"{step.total_seconds():g}",
+                    },
+                    timeout=config.timeout_s,
+                )
+                payload = response.json()
+                if not response.ok or payload.get("status") != "success":
+                    raise ValueError(f"HTTP {response.status_code}: {payload.get('error', response.reason)}")
+                counter_file.write(json.dumps(payload) + "\n")
+                chunk_start = chunk_end + step
+
+    def samples(self, counter: str) -> list[TelemetrySample]:
+        """
+        Return the samples of a counter for the nodes of the job.
+
+        Raises:
+            ValueError: if a series has clearly fewer points than the workload window has steps.
+        """
+        counter_path, collection_path = self._counter_path(counter), self.output_dir / COLLECTION_FILE
+        if not counter_path.is_file() or not collection_path.is_file():
+            return []
+        config = cast(PrometheusTelemetryConfig, self.config)
+        collection = toml.load(collection_path)
+        start, end, nodes = collection["start"], collection["end"], set(collection["nodes"])
+        _, node_label = config.query_of(counter)
+
+        series: dict[tuple[str, str], list[tuple[float, float]]] = {}
+        for line in counter_path.read_text().splitlines():
+            data = json.loads(line)["data"]
+            if data["resultType"] != "matrix":
+                raise ValueError(f"query of '{counter}' returned a {data['resultType']}, not time series")
+            for result in data["result"]:
+                labels: dict[str, str] = result["metric"]
+                node = labels.get(node_label)
+                if node not in nodes:
+                    continue
+                device = ",".join(f"{k}={v}" for k, v in sorted(labels.items()) if k not in (node_label, "__name__"))
+                points = series.setdefault((cast(str, node), device), [])
+                points.extend((float(ts), float(value)) for ts, value in result["values"])
+
+        expected = int((end - start) / timedelta(milliseconds=config.interval_ms)) + 1
+        samples: list[TelemetrySample] = []
+        for (node, device), points in series.items():
+            values = [(ts, value) for ts, value in points if math.isfinite(value)]
+            if len(values) < MIN_COVERAGE * expected:
+                raise ValueError(f"series '{device}' on {node} has {len(values)} of {expected} points")
+            samples.extend(
+                # Samples are compared with the workload window in the wall-clock time of the cluster.
+                TelemetrySample(datetime.fromtimestamp(ts, start.tzinfo).replace(tzinfo=None), node, device, value)
+                for ts, value in values
+            )
+        return samples
