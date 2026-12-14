@@ -30,6 +30,7 @@ from .system import System
 
 if TYPE_CHECKING:
     from ..models.scenario import ReportConfig
+    from ..models.telemetry import TelemetryConfig
     from ..models.workload import TestDefinition
     from .report_generation_strategy import ReportGenerationStrategy
 
