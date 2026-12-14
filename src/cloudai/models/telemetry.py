@@ -16,9 +16,14 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from typing_extensions import Self
+
+# A table name becomes a directory name, a part of shell commands and a part of metric names.
+TABLE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
 class TelemetryConfig(BaseModel):
@@ -29,8 +34,14 @@ class TelemetryConfig(BaseModel):
     type: str | None = None
     enable: bool = False
     interval_ms: int = Field(default=1000, gt=0)
-    counters: list[str] = Field(min_length=1)
+    counters: list[str] = Field(default_factory=list)
     """Counters to collect, named as the source names them. Each source validates its own names."""
+
+    @model_validator(mode="after")
+    def check_enabled_source_has_counters(self) -> Self:
+        if self.enable and not self.counters:
+            raise ValueError("An enabled telemetry source needs at least one entry in 'counters'.")
+        return self
 
 
 def parse_telemetry_spec(value: dict[str, Any] | None) -> dict[str, TelemetryConfig]:
@@ -43,12 +54,21 @@ def parse_telemetry_spec(value: dict[str, Any] | None) -> dict[str, TelemetryCon
 
     if value is None:
         return {}
+    if not isinstance(value, dict):
+        raise ValueError("Telemetry is configured with one [telemetry.<name>] table per source.")
 
     parsed: dict[str, TelemetryConfig] = {}
     for name, cfg in value.items():
+        if not isinstance(name, str) or not TABLE_NAME.fullmatch(name):
+            raise ValueError(
+                f"Invalid telemetry table name '{name}': use letters, digits, '_', '.' and '-', "
+                "starting with a letter, a digit or '_'."
+            )
         if isinstance(cfg, TelemetryConfig):
             parsed[name] = cfg
             continue
+        if not isinstance(cfg, dict):
+            raise ValueError(f"Telemetry entry '{name}' is not a table, expected [telemetry.{name}] with its fields.")
 
         source_type = cfg.get("type") or name
         config_cls = Registry().telemetry_configs.get(source_type)

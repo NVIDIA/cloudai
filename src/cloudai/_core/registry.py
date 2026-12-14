@@ -291,7 +291,8 @@ class Registry(metaclass=Singleton):
     def add_telemetry_source(self, name: str, source: type[TelemetrySource], config: type[TelemetryConfig]) -> None:
         if name in self.telemetry_sources:
             raise ValueError(
-                f"Duplicating telemetry source implementation for '{name}', use 'update()' for replacement."
+                f"Duplicating telemetry source implementation for '{name}', "
+                "use 'update_telemetry_source()' for replacement."
             )
         self.update_telemetry_source(name, source, config)
 

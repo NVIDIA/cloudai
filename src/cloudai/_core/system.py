@@ -20,7 +20,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, field_validator
 
 import cloudai.metrics
 from cloudai.models.report import ReportConfig
@@ -46,7 +46,7 @@ class System(ABC, BaseModel):
     monitor_interval: float = 1.0
     sol: cloudai.metrics.MetricSOLConfig = Field(default_factory=dict)
     reports: dict[str, ReportConfig] | None = None
-    telemetry: dict[str, TelemetryConfig] = Field(default_factory=dict)
+    telemetry: dict[str, SerializeAsAny[TelemetryConfig]] = Field(default_factory=dict)
 
     @field_validator("reports", mode="before")
     @classmethod

@@ -19,7 +19,16 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_serializer, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializeAsAny,
+    ValidationError,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from typing_extensions import Self
 
 import cloudai.metrics
@@ -216,7 +225,7 @@ class TestScenarioModel(BaseModel):
     pre_test: Optional[str] = None
     post_test: Optional[str] = None
     reports: dict[str, ReportConfig] = Field(default_factory=dict)
-    telemetry: dict[str, TelemetryConfig] = Field(default_factory=dict)
+    telemetry: dict[str, SerializeAsAny[TelemetryConfig]] = Field(default_factory=dict)
 
     @field_validator("sol", mode="before")
     @classmethod

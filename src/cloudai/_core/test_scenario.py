@@ -30,7 +30,6 @@ from .system import System
 
 if TYPE_CHECKING:
     from ..models.scenario import ReportConfig
-    from ..models.telemetry import TelemetryConfig
     from ..models.workload import TestDefinition
     from .report_generation_strategy import ReportGenerationStrategy
 
@@ -265,7 +264,6 @@ class TestScenario:
         tests (List[Test]): Tests in the scenario.
         job_status_check (bool): Flag indicating whether to check the job status or not.
         reports (dict[str, ReportConfig] | None): Report configurations for the scenario.
-        telemetry (dict[str, TelemetryConfig]): Telemetry source configurations, overriding the system's.
         config_paths (Optional[ConfigPaths]): Source configuration paths, when parsed from files.
     """
 
@@ -275,7 +273,6 @@ class TestScenario:
     test_runs: list[TestRun]
     job_status_check: bool = True
     reports: dict[str, ReportConfig] = field(default_factory=dict)
-    telemetry: dict[str, TelemetryConfig] = field(default_factory=dict)
     config_paths: Optional[ConfigPaths] = None
 
     def __repr__(self) -> str:

@@ -77,3 +77,28 @@ def test_samples_of_empty_file(tmp_path: Path) -> None:
     source.output_dir.mkdir(parents=True)
     (source.output_dir / "node-node01.csv").write_text("")
     assert source.samples("power.draw") == []
+
+
+HEADER = "timestamp, index, uuid, power.draw [W], temperature.gpu\n"
+ROW = "2026/12/08 19:46:17.426, 0, GPU-0, 226.43 W, 35\n"
+
+
+@pytest.mark.parametrize(
+    "cut", ["2026/12/08 19:46:18.426, 0, GPU-0, 22", "2026/12/08 19:46:18.426, 0, GPU-0, 226.43 W, 3"]
+)
+def test_line_cut_inside_its_last_column_is_dropped(tmp_path: Path, cut: str) -> None:
+    source = NvidiaSmiTelemetrySource("nvidia_smi", NvidiaSmiTelemetryConfig(counters=["power.draw"]), tmp_path)
+    source.output_dir.mkdir(parents=True)
+    (source.output_dir / "node-node01.csv").write_text(HEADER + ROW + cut)
+
+    assert [s.value for s in source.samples("power.draw")] == [226.43]
+    assert [s.value for s in source.samples("temperature.gpu")] == [35.0]
+
+
+def test_non_finite_values_are_skipped(tmp_path: Path) -> None:
+    source = NvidiaSmiTelemetrySource("nvidia_smi", NvidiaSmiTelemetryConfig(counters=["power.draw"]), tmp_path)
+    source.output_dir.mkdir(parents=True)
+    rows = ROW + ROW.replace("226.43 W", "nan").replace("17.426", "17.926") + ROW.replace("226.43 W", "inf W")
+    (source.output_dir / "node-node01.csv").write_text(HEADER + rows)
+
+    assert [s.value for s in source.samples("power.draw")] == [226.43]

@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from pathlib import Path
@@ -26,7 +27,8 @@ from cloudai.core import TelemetryConfig, TelemetrySample, TelemetrySource
 
 NODE_FILE_PREFIX = "node-"
 TIMESTAMP_FORMAT = "%Y/%m/%d %H:%M:%S.%f"
-COUNTER_NAME = re.compile(r"[A-Za-z0-9_.]+")
+COUNTER_NAME = re.compile(r"[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*")
+FIXED_FIELDS = ("timestamp", "index", "uuid")
 
 
 class NvidiaSmiTelemetryConfig(TelemetryConfig):
@@ -38,6 +40,10 @@ class NvidiaSmiTelemetryConfig(TelemetryConfig):
         for counter in value:
             if not COUNTER_NAME.fullmatch(counter):
                 raise ValueError(f"'{counter}' is not a valid nvidia-smi --query-gpu field name.")
+            if counter in FIXED_FIELDS:
+                raise ValueError(f"'{counter}' is always collected and cannot be listed as a counter.")
+        if len(set(value)) != len(value):
+            raise ValueError("Counters are listed more than once.")
         return value
 
 
@@ -61,7 +67,10 @@ class NvidiaSmiTelemetrySource(TelemetrySource):
         return result
 
     def _file_samples(self, path: Path, counter: str) -> list[TelemetrySample]:
-        lines = path.read_text().splitlines()
+        text = path.read_text()
+        lines = text.splitlines()
+        if not text.endswith("\n"):
+            lines = lines[:-1]  # the sampler was stopped in the middle of a line; a cut value still parses
         if not lines:
             return []
 
@@ -76,11 +85,13 @@ class NvidiaSmiTelemetrySource(TelemetrySource):
         for line in lines[1:]:
             cells = [cell.strip() for cell in line.split(",")]
             if len(cells) != len(header):
-                continue  # the last line may be cut short when the sampler is stopped
+                continue
             try:
                 timestamp = datetime.strptime(cells[time_idx], TIMESTAMP_FORMAT)
                 value = float(cells[value_idx].split()[0])
             except (ValueError, IndexError):
                 continue  # e.g. "[N/A]" for a counter the GPU does not report
+            if not math.isfinite(value):
+                continue
             result.append(TelemetrySample(timestamp=timestamp, node=node, device=cells[device_idx], value=value))
         return result
