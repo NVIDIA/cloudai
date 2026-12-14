@@ -104,6 +104,8 @@ tx_bps = "rate(node_network_transmit_bytes_total[1m]) * 8"
 - `max_samples_per_query` is the most points per series asked for in one request and defaults to `10000`.
   Longer windows are split into several requests. CloudAI holds one response in memory at a time, so lower
   this value when an interval of a few milliseconds makes responses large.
+- `compress` keeps the responses gzip-compressed and defaults to `true`. Set it to `false` to get plain
+  `<counter>.jsonl` files. Read a compressed file with `zcat` or `gzip -dc`.
 
 A failed query is recorded in `errors.txt` in the source's directory and never fails the job.
 
@@ -127,7 +129,7 @@ A `prometheus` source named `cluster_prom` adds:
 ```text
 <case directory>/telemetry/
   cluster_prom/
-    <counter>.jsonl           # query_range responses, one per line
+    <counter>.jsonl.gz        # query_range responses, one per line, gzip-compressed
     collection.toml           # the window and nodes that were queried
     errors.txt                # only if a query failed
 ```
