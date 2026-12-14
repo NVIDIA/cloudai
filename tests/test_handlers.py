@@ -138,6 +138,27 @@ def test_create_experiment_runner_with_id(
     assert runner.runner.experiment_output.snapshot().id == experiment_id
 
 
+@pytest.mark.parametrize("single_sbatch", [False, True])
+def test_create_experiment_runner_rejects_leading_dash_in_current_directory(
+    slurm_system: SlurmSystem,
+    dse_tr: TestRun,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    single_sbatch: bool,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(SlurmSystem, "update", lambda *_: None)
+    slurm_system.output_path = Path(".")
+    scenario = TestScenario(name="scenario", test_runs=[dse_tr])
+
+    with pytest.raises(ValueError, match="must not start with '-'"):
+        create_experiment_runner(
+            slurm_system, scenario, mode="dry-run", single_sbatch=single_sbatch, experiment_id="-today"
+        )
+
+    assert not Path("-today").exists()
+
+
 @pytest.mark.parametrize("dep", ["start_post_comp", "start_post_init", "end_post_comp"])
 def test_dse_run_does_not_support_dependencies(
     slurm_system: SlurmSystem, dse_tr: TestRun, dep: str, caplog: pytest.LogCaptureFixture

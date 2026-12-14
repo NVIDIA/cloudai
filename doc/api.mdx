@@ -51,6 +51,7 @@ CloudAI also writes `experiment.json`; write failures are logged, so the file ma
 
 Omitting `experiment_id` keeps the default `<scenario>_<timestamp>` ID.
 Custom IDs must be non-empty and contain only Unicode letters, decimal digits, dashes (`-`), and underscores (`_`).
+The first character must be a letter, decimal digit, or underscore.
 Results are saved under the system output directory. Invalid IDs raise `ValueError`;
 an existing result path raises `FileExistsError` so earlier results are preserved.
 
