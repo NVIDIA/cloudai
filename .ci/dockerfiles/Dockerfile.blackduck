@@ -1,0 +1,23 @@
+# Prepare:
+#  1. clone git-nbu.nvidia.com/r/a/DevOps/Tools/blackduck repo before building the container
+#  2. clone git-nbu.nvidia.com/r/a/DevOps/Tools/blackduck_reports repo before building the container
+#  2.1 git checkout 0.0.39
+# Build: docker build --platform linux/amd64 -t il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/blackduck:<TAG> -f .ci/dockerfiles/Dockerfile.blackduck .
+# Push: docker push il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/blackduck:<TAG>
+# Usage: docker run --rm -it -v $PWD:/work --platform linux/amd64 il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/blackduck:<TAG>
+
+FROM harbor.mellanox.com/swx-storage/rdmz-phaeton/k8slib_ga/github-action-runner-poetry:latest
+
+RUN sudo apt update -y && \
+    sudo apt install -y default-jre default-jdk python3-pip python3.11-venv && \
+    sudo ln -s /usr/bin/python3 /usr/bin/python && \
+    sudo python -m pip install -U pip
+
+ADD blackduck /blackduck
+ADD blackduck_reports /blackduck_reports
+
+RUN cd /blackduck_reports && \
+    sudo python3.11 -m venv venv && \
+    sudo venv/bin/python -m pip install --no-cache-dir -r requirements_docker.txt && \
+    sudo venv/bin/python -m pip install --no-cache-dir requests && \
+    sudo venv/bin/python -m pip install --no-cache-dir -r requirements_nvidia.txt -i https://urm.nvidia.com/artifactory/api/pypi/sw-nbu-cd-pypi/simple
