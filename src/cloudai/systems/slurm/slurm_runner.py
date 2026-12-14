@@ -23,7 +23,15 @@ import toml
 
 import cloudai.models.output
 import cloudai.output
-from cloudai.core import BaseJob, BaseRunner, JobStatusResult, System, TestRun, TestScenario
+from cloudai.core import (
+    BaseJob,
+    BaseRunner,
+    JobStatusResult,
+    System,
+    TestRun,
+    TestScenario,
+    collect_telemetry_after_job,
+)
 
 from .slurm_command_gen_strategy import SlurmCommandGenStrategy
 from .slurm_job import SlurmJob
@@ -112,6 +120,8 @@ class SlurmRunner(BaseRunner):
         self.store_job_metadata(slurm_job)
 
         tr = slurm_job.test_run
+        if self.mode == "run":
+            collect_telemetry_after_job(tr, slurm_job.nodes, self._accounting_window(slurm_job))
         if self.mode == "run" and tr.pin_nodes and tr.name not in self.pinned_nodes:
             if not slurm_job.nodes:
                 logging.error("Cannot pin test case '%s': the job has no recorded node allocation", tr.name)
@@ -124,6 +134,18 @@ class SlurmRunner(BaseRunner):
                 self.get_cmd_gen_strategy(self.system, tr).cleanup_job_artifacts()
             except Exception:
                 logging.warning(f"Cleanup failed for test run at {tr.output_path}", exc_info=True)
+
+    @staticmethod
+    def _accounting_window(job: SlurmJob) -> tuple[datetime.datetime, datetime.datetime] | None:
+        """Return the start and end of a job from Slurm accounting, read as local time when no zone is given."""
+        if job.metadata is None:
+            return None
+        try:
+            start = datetime.datetime.fromisoformat(job.metadata.start_time.replace("Z", "+00:00"))
+            end = datetime.datetime.fromisoformat(job.metadata.end_time.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return start.astimezone(), end.astimezone()
 
     def _mock_job_metadata(self) -> SlurmStepMetadata:
         return SlurmStepMetadata(
