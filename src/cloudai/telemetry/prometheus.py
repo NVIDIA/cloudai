@@ -34,7 +34,7 @@ from cloudai.core import TelemetryConfig, TelemetrySample, TelemetrySource
 COLLECTION_FILE = "collection.toml"
 ERRORS_FILE = "errors.txt"
 COUNTER_NAME = re.compile(r"[A-Za-z_:][A-Za-z0-9_:]*")
-MIN_COVERAGE = 0.95
+MAX_MISSING = 0.05  # share of a window's steps a series may lack, and never fewer than one step
 NODES_PLACEHOLDER = "$nodes"
 NODE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 
@@ -168,7 +168,7 @@ class PrometheusTelemetrySource(TelemetrySource):
         Return the samples of a counter for the nodes of the job.
 
         Raises:
-            ValueError: if a series has clearly fewer points than the workload window has steps.
+            ValueError: if a series lacks more than 5% of the steps of the workload window, and more than one.
         """
         counter_path, collection_path = self._counter_path(counter), self.output_dir / COLLECTION_FILE
         if not counter_path.is_file() or not collection_path.is_file():
@@ -196,7 +196,7 @@ class PrometheusTelemetrySource(TelemetrySource):
         samples: list[TelemetrySample] = []
         for (node, device), points in series.items():
             values = [(ts, value) for ts, value in points if math.isfinite(value)]
-            if len(values) < MIN_COVERAGE * expected:
+            if expected - len(values) > max(1, MAX_MISSING * expected):
                 raise ValueError(f"series '{device}' on {node} has {len(values)} of {expected} points")
             samples.extend(
                 # Samples are compared with the workload window in the wall-clock time of the cluster.

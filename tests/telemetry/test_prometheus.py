@@ -235,6 +235,13 @@ def test_samples_without_collection(tmp_path: Path) -> None:
     assert PrometheusTelemetrySource("prom", config(), tmp_path).samples("tx") == []
 
 
+def test_series_may_lack_one_point_of_a_short_window(tmp_path: Path) -> None:
+    source = PrometheusTelemetrySource("prom", config(), tmp_path)
+    collect(source, Store(drop_every=11))  # the first of 11 steps is missing, as stores do at the start of a window
+
+    assert len(source.samples("tx")) == 10 * 4
+
+
 def test_series_with_missing_points_is_an_error(tmp_path: Path) -> None:
     source = PrometheusTelemetrySource("prom", config(), tmp_path)
     collect(source, Store(drop_every=3))
