@@ -16,13 +16,14 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import math
 import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import cast
+from typing import IO, cast
 
 import requests
 import toml
@@ -66,6 +67,8 @@ class PrometheusTelemetryConfig(TelemetryConfig):
     max_samples_per_query: int = Field(default=10000, gt=0)
     """Most points per series asked for in one request; longer windows are split into several requests."""
     timeout_s: float = Field(default=60, gt=0)
+    compress: bool = True
+    """Keep the responses gzip-compressed (``<counter>.jsonl.gz``) instead of as plain text (``<counter>.jsonl``)."""
 
     @field_validator("counters")
     @classmethod
@@ -110,8 +113,9 @@ class PrometheusTelemetrySource(TelemetrySource):
     Counters queried from a Prometheus-compatible store after the job has ended.
 
     Each counter is one ``query_range`` over the workload window at a step of ``interval_ms``, narrowed to the
-    nodes of the job where the expression allows it. The raw output is ``<counter>.jsonl`` with one response
-    per line. Series of nodes outside the job are ignored when the responses are parsed.
+    nodes of the job where the expression allows it. The raw output is ``<counter>.jsonl.gz`` with one response
+    per line, or ``<counter>.jsonl`` when ``compress`` is off. Series of nodes outside the job are ignored when
+    the responses are parsed.
     """
 
     def collect_after_job(self, nodes: list[str], start: datetime, end: datetime) -> None:
@@ -129,21 +133,34 @@ class PrometheusTelemetrySource(TelemetrySource):
             try:
                 self._collect_counter(config, counter, nodes, start, end)
             except Exception as e:  # also a response too large to hold in memory must not stop the other counters
-                self._counter_path(counter).unlink(missing_ok=True)  # a partial file must not be read as complete
+                self._counter_path(counter, config.compress).unlink(missing_ok=True)  # never read a partial file
                 errors.append(f"{counter}: {str(e) or type(e).__name__}")
         if errors:
             (self.output_dir / ERRORS_FILE).write_text("\n".join(errors) + "\n")
             raise RuntimeError("; ".join(errors))
 
-    def _counter_path(self, counter: str) -> Path:
-        return self.output_dir / f"{counter}.jsonl"
+    def _counter_path(self, counter: str, compress: bool) -> Path:
+        return self.output_dir / f"{counter}.jsonl{'.gz' if compress else ''}"
+
+    def _collected_path(self, counter: str) -> Path | None:
+        """Return the file a counter was collected into, whatever ``compress`` was at that time."""
+        for compress in (True, False):
+            if (path := self._counter_path(counter, compress)).is_file():
+                return path
+        return None
+
+    @staticmethod
+    def _open(path: Path, mode: str) -> IO[str]:
+        return cast(IO[str], gzip.open(path, f"{mode}t") if path.suffix == ".gz" else path.open(mode))
 
     def _collect_counter(
         self, config: PrometheusTelemetryConfig, counter: str, nodes: list[str], start: datetime, end: datetime
     ) -> None:
         query = config.query_for_nodes(counter, nodes)
         step = timedelta(milliseconds=config.interval_ms)
-        with self._counter_path(counter).open("w") as counter_file:
+        for compress in (True, False):  # a rerun with the other setting must not leave two files
+            self._counter_path(counter, compress).unlink(missing_ok=True)
+        with self._open(self._counter_path(counter, config.compress), "w") as counter_file:
             chunk_start = start
             while chunk_start <= end:
                 chunk_end = min(chunk_start + step * (config.max_samples_per_query - 1), end)
@@ -170,8 +187,8 @@ class PrometheusTelemetrySource(TelemetrySource):
         Raises:
             ValueError: if a series lacks more than 5% of the steps of the workload window, and more than one.
         """
-        counter_path, collection_path = self._counter_path(counter), self.output_dir / COLLECTION_FILE
-        if not counter_path.is_file() or not collection_path.is_file():
+        counter_path, collection_path = self._collected_path(counter), self.output_dir / COLLECTION_FILE
+        if counter_path is None or not collection_path.is_file():
             return []
         config = cast(PrometheusTelemetryConfig, self.config)
         collection = toml.load(collection_path)
@@ -179,7 +196,7 @@ class PrometheusTelemetrySource(TelemetrySource):
         _, node_label = config.query_of(counter)
 
         series: dict[tuple[str, str], list[tuple[float, float]]] = {}
-        with counter_path.open() as counter_file:  # one response at a time; a file can hold hundreds of MB
+        with self._open(counter_path, "r") as counter_file:  # one response at a time; a file can be very large
             for line in counter_file:
                 data = json.loads(line)["data"]
                 if data["resultType"] != "matrix":

@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gzip
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -46,6 +47,10 @@ def config(**kwargs: Any) -> PrometheusTelemetryConfig:
         **kwargs,
     }
     return PrometheusTelemetryConfig.model_validate(values)
+
+
+def raw_lines(source: PrometheusTelemetrySource, counter: str) -> list[str]:
+    return gzip.decompress((source.output_dir / f"{counter}.jsonl.gz").read_bytes()).decode().splitlines()
 
 
 class Store:
@@ -143,7 +148,7 @@ def test_collect_saves_responses_as_returned(tmp_path: Path) -> None:
     assert store.requests == [
         {"query": "rate(tx[1s])", "start": f"{START.timestamp():.3f}", "end": f"{END.timestamp():.3f}", "step": "1"}
     ]
-    lines = (source.output_dir / "tx.jsonl").read_text().splitlines()
+    lines = raw_lines(source, "tx")
     assert len(lines) == 1
     assert len(json.loads(lines[0])["data"]["result"]) == len(SERIES)  # nodes outside the job are kept in the raw file
     collection = toml.load(source.output_dir / "collection.toml")
@@ -161,7 +166,7 @@ def test_collect_splits_long_windows(tmp_path: Path) -> None:
     spans = [(float(r["start"]) - START.timestamp(), float(r["end"]) - START.timestamp()) for r in store.requests]
     assert spans == [(0.0, 3.5), (4.0, 7.5), (8.0, 10.0)]
     assert {r["step"] for r in store.requests} == {"0.5"}
-    assert len((source.output_dir / "tx.jsonl").read_text().splitlines()) == 3
+    assert len(raw_lines(source, "tx")) == 3
     assert len(source.samples("tx")) == 21 * 4
 
 
@@ -205,10 +210,30 @@ def test_failed_query_leaves_no_counter_file(tmp_path: Path, response: Any, erro
     with patch("cloudai.telemetry.prometheus.requests.post", side_effect=post), pytest.raises(RuntimeError):
         source.collect_after_job(NODES, START, END)
 
-    assert not (source.output_dir / "tx.jsonl").exists()
-    assert (source.output_dir / "rx.jsonl").is_file()  # the other counters are still collected
+    assert not (source.output_dir / "tx.jsonl.gz").exists()
+    assert (source.output_dir / "rx.jsonl.gz").is_file()  # the other counters are still collected
     assert (source.output_dir / "errors.txt").read_text() == f"{error}\n"
     assert source.samples("tx") == []
+
+
+def test_responses_are_kept_as_plain_text_without_compress(tmp_path: Path) -> None:
+    source = PrometheusTelemetrySource("prom", config(compress=False), tmp_path)
+
+    collect(source, Store())
+
+    assert sorted(path.name for path in source.output_dir.glob("tx.*")) == ["tx.jsonl"]
+    assert json.loads((source.output_dir / "tx.jsonl").read_text())["status"] == "success"
+    assert len(source.samples("tx")) == 11 * 4
+
+
+def test_samples_are_read_from_the_file_that_was_collected(tmp_path: Path) -> None:
+    collect(PrometheusTelemetrySource("prom", config(compress=False), tmp_path), Store())
+
+    # The setting may differ when the results are read again, and a rerun replaces the earlier file.
+    source = PrometheusTelemetrySource("prom", config(), tmp_path)
+    assert len(source.samples("tx")) == 11 * 4
+    collect(source, Store())
+    assert sorted(path.name for path in source.output_dir.glob("tx.*")) == ["tx.jsonl.gz"]
 
 
 def test_samples_are_of_job_nodes_in_cluster_time(tmp_path: Path) -> None:
