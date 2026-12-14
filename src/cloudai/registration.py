@@ -21,19 +21,17 @@ import cloudai.util.lazy_imports
 
 
 def register_entrypoint_agents():
-    from cloudai.core import Registry
 
     eps = importlib.metadata.entry_points(group="cloudai.agents")
     for ep in eps:
-        Registry().add_entrypoint_agent(ep.name, ep)
+        cloudai.core.Registry().add_entrypoint_agent(ep.name, ep)
 
 
 def register_entrypoint_reward_functions():
-    from cloudai.core import Registry
 
     eps = importlib.metadata.entry_points(group="cloudai.reward_functions")
     for ep in eps:
-        Registry().add_entrypoint_reward_function(ep.name, ep)
+        cloudai.core.Registry().add_entrypoint_reward_function(ep.name, ep)
 
 
 def register_extensions(registry: cloudai.core.Registry) -> None:
@@ -64,7 +62,6 @@ def register_all():
         inverse_reward,
         negative_reward,
     )
-    from cloudai.core import Registry
     from cloudai.models.scenario import ReportConfig
     from cloudai.report_generator.pareto_report import ParetoReportConfig, ParetoReporter
     from cloudai.report_generator.training import TrainingReporter
@@ -226,196 +223,226 @@ def register_all():
         VllmTestDefinition,
     )
 
-    Registry().add_runner("slurm", SlurmRunner)
-    Registry().add_runner("kubernetes", KubernetesRunner)
-    Registry().add_runner("standalone", StandaloneRunner)
-    Registry().add_runner("lsf", LSFRunner)
-    Registry().add_runner("runai", RunAIRunner)
+    cloudai.core.Registry().add_runner("slurm", SlurmRunner)
+    cloudai.core.Registry().add_runner("kubernetes", KubernetesRunner)
+    cloudai.core.Registry().add_runner("standalone", StandaloneRunner)
+    cloudai.core.Registry().add_runner("lsf", LSFRunner)
+    cloudai.core.Registry().add_runner("runai", RunAIRunner)
 
-    Registry().add_json_gen_strategy(KubernetesSystem, SleepTestDefinition, SleepKubernetesJsonGenStrategy)
-    Registry().add_json_gen_strategy(KubernetesSystem, NCCLTestDefinition, NcclTestKubernetesJsonGenStrategy)
-    Registry().add_json_gen_strategy(KubernetesSystem, AIDynamoTestDefinition, AIDynamoKubernetesJsonGenStrategy)
-    Registry().add_json_gen_strategy(RunAISystem, NCCLTestDefinition, NcclTestRunAIJsonGenStrategy)
+    cloudai.core.Registry().add_json_gen_strategy(KubernetesSystem, SleepTestDefinition, SleepKubernetesJsonGenStrategy)
+    cloudai.core.Registry().add_json_gen_strategy(
+        KubernetesSystem, NCCLTestDefinition, NcclTestKubernetesJsonGenStrategy
+    )
+    cloudai.core.Registry().add_json_gen_strategy(
+        KubernetesSystem, AIDynamoTestDefinition, AIDynamoKubernetesJsonGenStrategy
+    )
+    cloudai.core.Registry().add_json_gen_strategy(RunAISystem, NCCLTestDefinition, NcclTestRunAIJsonGenStrategy)
 
-    Registry().add_grading_strategy(SlurmSystem, NCCLTestDefinition, NcclTestGradingStrategy)
-    Registry().add_grading_strategy(SlurmSystem, UCCTestDefinition, UCCTestGradingStrategy)
-    Registry().add_grading_strategy(SlurmSystem, SleepTestDefinition, SleepGradingStrategy)
-    Registry().add_grading_strategy(SlurmSystem, NeMoLauncherTestDefinition, NeMoLauncherGradingStrategy)
-    Registry().add_grading_strategy(SlurmSystem, GPTTestDefinition, JaxToolboxGradingStrategy)
-    Registry().add_grading_strategy(SlurmSystem, GrokTestDefinition, JaxToolboxGradingStrategy)
-    Registry().add_grading_strategy(SlurmSystem, NemotronTestDefinition, JaxToolboxGradingStrategy)
-    Registry().add_grading_strategy(SlurmSystem, ChakraReplayTestDefinition, ChakraReplayGradingStrategy)
+    cloudai.core.Registry().add_grading_strategy(SlurmSystem, NCCLTestDefinition, NcclTestGradingStrategy)
+    cloudai.core.Registry().add_grading_strategy(SlurmSystem, UCCTestDefinition, UCCTestGradingStrategy)
+    cloudai.core.Registry().add_grading_strategy(SlurmSystem, SleepTestDefinition, SleepGradingStrategy)
+    cloudai.core.Registry().add_grading_strategy(SlurmSystem, NeMoLauncherTestDefinition, NeMoLauncherGradingStrategy)
+    cloudai.core.Registry().add_grading_strategy(SlurmSystem, GPTTestDefinition, JaxToolboxGradingStrategy)
+    cloudai.core.Registry().add_grading_strategy(SlurmSystem, GrokTestDefinition, JaxToolboxGradingStrategy)
+    cloudai.core.Registry().add_grading_strategy(SlurmSystem, NemotronTestDefinition, JaxToolboxGradingStrategy)
+    cloudai.core.Registry().add_grading_strategy(SlurmSystem, ChakraReplayTestDefinition, ChakraReplayGradingStrategy)
 
-    Registry().add_command_gen_strategy(StandaloneSystem, SleepTestDefinition, SleepStandaloneCommandGenStrategy)
-    Registry().add_command_gen_strategy(LSFSystem, SleepTestDefinition, SleepLSFCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, SleepTestDefinition, SleepSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(
+    cloudai.core.Registry().add_command_gen_strategy(
+        StandaloneSystem, SleepTestDefinition, SleepStandaloneCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(LSFSystem, SleepTestDefinition, SleepLSFCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, SleepTestDefinition, SleepSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
         StandaloneSystem, AiconfiguratorTestDefinition, AiconfiguratorStandaloneCommandGenStrategy
     )
-    Registry().add_command_gen_strategy(
+    cloudai.core.Registry().add_command_gen_strategy(
         StandaloneSystem, DynamoMockerTestDefinition, DynamoMockerStandaloneCommandGenStrategy
     )
-    Registry().add_command_gen_strategy(StandaloneSystem, FioTestDefinition, FioStandaloneCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
+        StandaloneSystem, FioTestDefinition, FioStandaloneCommandGenStrategy
+    )
 
-    Registry().add_command_gen_strategy(SlurmSystem, MegatronRunTestDefinition, MegatronRunSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, NCCLTestDefinition, NcclTestSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, DDLBTestDefinition, DDLBTestSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, MegatronRunTestDefinition, MegatronRunSlurmCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, NCCLTestDefinition, NcclTestSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, DDLBTestDefinition, DDLBTestSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
         SlurmSystem, MegatronBridgeTestDefinition, MegatronBridgeSlurmCommandGenStrategy
     )
 
-    Registry().add_command_gen_strategy(SlurmSystem, NeMoLauncherTestDefinition, NeMoLauncherSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, NeMoRunTestDefinition, NeMoRunSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, NIXLBenchTestDefinition, NIXLBenchSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, NixlEPTestDefinition, NixlEPSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, NeMoLauncherTestDefinition, NeMoLauncherSlurmCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, NeMoRunTestDefinition, NeMoRunSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, NIXLBenchTestDefinition, NIXLBenchSlurmCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, NixlEPTestDefinition, NixlEPSlurmCommandGenStrategy)
 
-    Registry().add_command_gen_strategy(SlurmSystem, GPTTestDefinition, JaxToolboxSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, GrokTestDefinition, JaxToolboxSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, NemotronTestDefinition, JaxToolboxSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, GPTTestDefinition, JaxToolboxSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, GrokTestDefinition, JaxToolboxSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, NemotronTestDefinition, JaxToolboxSlurmCommandGenStrategy
+    )
 
-    Registry().add_command_gen_strategy(SlurmSystem, UCCTestDefinition, UCCTestSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, UCCTestDefinition, UCCTestSlurmCommandGenStrategy)
 
-    Registry().add_command_gen_strategy(SlurmSystem, ChakraReplayTestDefinition, ChakraReplaySlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, DeepEPTestDefinition, DeepEPSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, MoEBenchmarkTestDefinition, MoEBenchmarkSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, SlurmContainerTestDefinition, SlurmContainerCommandGenStrategy)
-    Registry().add_command_gen_strategy(
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, ChakraReplayTestDefinition, ChakraReplaySlurmCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, DeepEPTestDefinition, DeepEPSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, MoEBenchmarkTestDefinition, MoEBenchmarkSlurmCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, SlurmContainerTestDefinition, SlurmContainerCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(
         SlurmSystem, TritonInferenceTestDefinition, TritonInferenceSlurmCommandGenStrategy
     )
-    Registry().add_command_gen_strategy(SlurmSystem, NixlPerftestTestDefinition, NixlPerftestSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, NixlPerftestTestDefinition, NixlPerftestSlurmCommandGenStrategy
+    )
 
-    Registry().add_command_gen_strategy(SlurmSystem, AIDynamoTestDefinition, AIDynamoSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, BashCmdTestDefinition, BashCmdCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, NIXLKVBenchTestDefinition, NIXLKVBenchSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, OSUBenchTestDefinition, OSUBenchSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, FioTestDefinition, FioSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, SglangTestDefinition, SglangSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, VllmTestDefinition, VllmSlurmCommandGenStrategy)
-    Registry().add_command_gen_strategy(SlurmSystem, SRTSlurmTestDefinition, SRTSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, AIDynamoTestDefinition, AIDynamoSlurmCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, BashCmdTestDefinition, BashCmdCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, NIXLKVBenchTestDefinition, NIXLKVBenchSlurmCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(
+        SlurmSystem, OSUBenchTestDefinition, OSUBenchSlurmCommandGenStrategy
+    )
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, FioTestDefinition, FioSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, SglangTestDefinition, SglangSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, VllmTestDefinition, VllmSlurmCommandGenStrategy)
+    cloudai.core.Registry().add_command_gen_strategy(SlurmSystem, SRTSlurmTestDefinition, SRTSlurmCommandGenStrategy)
 
-    Registry().add_installer("slurm", SlurmInstaller)
-    Registry().add_installer("standalone", StandaloneInstaller)
-    Registry().add_installer("kubernetes", KubernetesInstaller)
-    Registry().add_installer("lsf", LSFInstaller)
+    cloudai.core.Registry().add_installer("slurm", SlurmInstaller)
+    cloudai.core.Registry().add_installer("standalone", StandaloneInstaller)
+    cloudai.core.Registry().add_installer("kubernetes", KubernetesInstaller)
+    cloudai.core.Registry().add_installer("lsf", LSFInstaller)
 
-    Registry().add_system("slurm", SlurmSystem)
-    Registry().add_system("standalone", StandaloneSystem)
-    Registry().add_system("kubernetes", KubernetesSystem)
-    Registry().add_system("lsf", LSFSystem)
-    Registry().add_system("runai", RunAISystem)
+    cloudai.core.Registry().add_system("slurm", SlurmSystem)
+    cloudai.core.Registry().add_system("standalone", StandaloneSystem)
+    cloudai.core.Registry().add_system("kubernetes", KubernetesSystem)
+    cloudai.core.Registry().add_system("lsf", LSFSystem)
+    cloudai.core.Registry().add_system("runai", RunAISystem)
 
-    Registry().add_test_definition("UCCTest", UCCTestDefinition)
-    Registry().add_test_definition("NcclTest", NCCLTestDefinition)
-    Registry().add_test_definition("DDLBTest", DDLBTestDefinition)
-    Registry().add_test_definition("ChakraReplay", ChakraReplayTestDefinition)
-    Registry().add_test_definition("DeepEP", DeepEPTestDefinition)
-    Registry().add_test_definition("MoEBenchmark", MoEBenchmarkTestDefinition)
-    Registry().add_test_definition("Sleep", SleepTestDefinition)
-    Registry().add_test_definition("NeMoLauncher", NeMoLauncherTestDefinition)
-    Registry().add_test_definition("NeMoRun", NeMoRunTestDefinition)
-    Registry().add_test_definition("JaxToolboxGPT", GPTTestDefinition)
-    Registry().add_test_definition("JaxToolboxGrok", GrokTestDefinition)
-    Registry().add_test_definition("JaxToolboxNemotron", NemotronTestDefinition)
-    Registry().add_test_definition("SlurmContainer", SlurmContainerTestDefinition)
-    Registry().add_test_definition("MegatronRun", MegatronRunTestDefinition)
-    Registry().add_test_definition("MegatronBridge", MegatronBridgeTestDefinition)
-    Registry().add_test_definition("TritonInference", TritonInferenceTestDefinition)
-    Registry().add_test_definition("NIXLBench", NIXLBenchTestDefinition)
-    Registry().add_test_definition("NixlEP", NixlEPTestDefinition)
-    Registry().add_test_definition("AIDynamo", AIDynamoTestDefinition)
-    Registry().add_test_definition("BashCmd", BashCmdTestDefinition)
-    Registry().add_test_definition("SRTSlurm", SRTSlurmTestDefinition)
-    Registry().add_test_definition("NixlPerftest", NixlPerftestTestDefinition)
-    Registry().add_test_definition("NIXLKVBench", NIXLKVBenchTestDefinition)
-    Registry().add_test_definition("Aiconfigurator", AiconfiguratorTestDefinition)
-    Registry().add_test_definition("DynamoMocker", DynamoMockerTestDefinition)
-    Registry().add_test_definition("OSUBench", OSUBenchTestDefinition)
-    Registry().add_test_definition("Fio", FioTestDefinition)
-    Registry().add_test_definition("sglang", SglangTestDefinition)
-    Registry().add_test_definition("vllm", VllmTestDefinition)
+    cloudai.core.Registry().add_test_definition("UCCTest", UCCTestDefinition)
+    cloudai.core.Registry().add_test_definition("NcclTest", NCCLTestDefinition)
+    cloudai.core.Registry().add_test_definition("DDLBTest", DDLBTestDefinition)
+    cloudai.core.Registry().add_test_definition("ChakraReplay", ChakraReplayTestDefinition)
+    cloudai.core.Registry().add_test_definition("DeepEP", DeepEPTestDefinition)
+    cloudai.core.Registry().add_test_definition("MoEBenchmark", MoEBenchmarkTestDefinition)
+    cloudai.core.Registry().add_test_definition("Sleep", SleepTestDefinition)
+    cloudai.core.Registry().add_test_definition("NeMoLauncher", NeMoLauncherTestDefinition)
+    cloudai.core.Registry().add_test_definition("NeMoRun", NeMoRunTestDefinition)
+    cloudai.core.Registry().add_test_definition("JaxToolboxGPT", GPTTestDefinition)
+    cloudai.core.Registry().add_test_definition("JaxToolboxGrok", GrokTestDefinition)
+    cloudai.core.Registry().add_test_definition("JaxToolboxNemotron", NemotronTestDefinition)
+    cloudai.core.Registry().add_test_definition("SlurmContainer", SlurmContainerTestDefinition)
+    cloudai.core.Registry().add_test_definition("MegatronRun", MegatronRunTestDefinition)
+    cloudai.core.Registry().add_test_definition("MegatronBridge", MegatronBridgeTestDefinition)
+    cloudai.core.Registry().add_test_definition("TritonInference", TritonInferenceTestDefinition)
+    cloudai.core.Registry().add_test_definition("NIXLBench", NIXLBenchTestDefinition)
+    cloudai.core.Registry().add_test_definition("NixlEP", NixlEPTestDefinition)
+    cloudai.core.Registry().add_test_definition("AIDynamo", AIDynamoTestDefinition)
+    cloudai.core.Registry().add_test_definition("BashCmd", BashCmdTestDefinition)
+    cloudai.core.Registry().add_test_definition("SRTSlurm", SRTSlurmTestDefinition)
+    cloudai.core.Registry().add_test_definition("NixlPerftest", NixlPerftestTestDefinition)
+    cloudai.core.Registry().add_test_definition("NIXLKVBench", NIXLKVBenchTestDefinition)
+    cloudai.core.Registry().add_test_definition("Aiconfigurator", AiconfiguratorTestDefinition)
+    cloudai.core.Registry().add_test_definition("DynamoMocker", DynamoMockerTestDefinition)
+    cloudai.core.Registry().add_test_definition("OSUBench", OSUBenchTestDefinition)
+    cloudai.core.Registry().add_test_definition("Fio", FioTestDefinition)
+    cloudai.core.Registry().add_test_definition("sglang", SglangTestDefinition)
+    cloudai.core.Registry().add_test_definition("vllm", VllmTestDefinition)
 
-    Registry().add_agent("grid_search", GridSearchAgent)
+    cloudai.core.Registry().add_agent("grid_search", GridSearchAgent)
 
-    Registry().add_report(ChakraReplayTestDefinition, ChakraReplayReportGenerationStrategy)
-    Registry().add_report(MoEBenchmarkTestDefinition, MoEBenchmarkReportGenerationStrategy)
-    Registry().add_report(GPTTestDefinition, JaxToolboxReportGenerationStrategy)
-    Registry().add_report(GrokTestDefinition, JaxToolboxReportGenerationStrategy)
-    Registry().add_report(MegatronRunTestDefinition, CheckpointTimingReportGenerationStrategy)
-    Registry().add_report(MegatronRunTestDefinition, MegatronRunReportGenerationStrategy)
-    Registry().add_report(MegatronBridgeTestDefinition, MegatronBridgeReportGenerationStrategy)
-    Registry().add_report(NCCLTestDefinition, NcclTestPerformanceReportGenerationStrategy)
-    Registry().add_report(NeMoLauncherTestDefinition, NeMoLauncherReportGenerationStrategy)
-    Registry().add_report(NeMoRunTestDefinition, NeMoRunReportGenerationStrategy)
-    Registry().add_report(NeMoRunTestDefinition, NeMoRunDataStoreReportGenerationStrategy)
-    Registry().add_report(NemotronTestDefinition, JaxToolboxReportGenerationStrategy)
-    Registry().add_report(UCCTestDefinition, UCCTestReportGenerationStrategy)
-    Registry().add_report(TritonInferenceTestDefinition, TritonInferenceReportGenerationStrategy)
-    Registry().add_report(NIXLBenchTestDefinition, NIXLBenchReportGenerationStrategy)
-    Registry().add_report(NixlEPTestDefinition, NixlEPReportGenerationStrategy)
-    Registry().add_report(AIDynamoTestDefinition, AIDynamoReportGenerationStrategy)
-    Registry().add_report(AiconfiguratorTestDefinition, AiconfiguratorReportGenerationStrategy)
-    Registry().add_report(DynamoMockerTestDefinition, DynamoMockerReportGenerationStrategy)
-    Registry().add_report(FioTestDefinition, FioReportGenerationStrategy)
-    Registry().add_report(NixlPerftestTestDefinition, NIXLKVBenchDummyReport)
-    Registry().add_report(OSUBenchTestDefinition, OSUBenchReportGenerationStrategy)
-    Registry().add_report(SglangTestDefinition, SGLangBenchReportGenerationStrategy)
-    Registry().add_report(VllmTestDefinition, VLLMBenchReportGenerationStrategy)
-    Registry().add_report(SRTSlurmTestDefinition, SRTSlurmReportGenerationStrategy)
+    cloudai.core.Registry().add_report(ChakraReplayTestDefinition, ChakraReplayReportGenerationStrategy)
+    cloudai.core.Registry().add_report(MoEBenchmarkTestDefinition, MoEBenchmarkReportGenerationStrategy)
+    cloudai.core.Registry().add_report(GPTTestDefinition, JaxToolboxReportGenerationStrategy)
+    cloudai.core.Registry().add_report(GrokTestDefinition, JaxToolboxReportGenerationStrategy)
+    cloudai.core.Registry().add_report(MegatronRunTestDefinition, CheckpointTimingReportGenerationStrategy)
+    cloudai.core.Registry().add_report(MegatronRunTestDefinition, MegatronRunReportGenerationStrategy)
+    cloudai.core.Registry().add_report(MegatronBridgeTestDefinition, MegatronBridgeReportGenerationStrategy)
+    cloudai.core.Registry().add_report(NCCLTestDefinition, NcclTestPerformanceReportGenerationStrategy)
+    cloudai.core.Registry().add_report(NeMoLauncherTestDefinition, NeMoLauncherReportGenerationStrategy)
+    cloudai.core.Registry().add_report(NeMoRunTestDefinition, NeMoRunReportGenerationStrategy)
+    cloudai.core.Registry().add_report(NeMoRunTestDefinition, NeMoRunDataStoreReportGenerationStrategy)
+    cloudai.core.Registry().add_report(NemotronTestDefinition, JaxToolboxReportGenerationStrategy)
+    cloudai.core.Registry().add_report(UCCTestDefinition, UCCTestReportGenerationStrategy)
+    cloudai.core.Registry().add_report(TritonInferenceTestDefinition, TritonInferenceReportGenerationStrategy)
+    cloudai.core.Registry().add_report(NIXLBenchTestDefinition, NIXLBenchReportGenerationStrategy)
+    cloudai.core.Registry().add_report(NixlEPTestDefinition, NixlEPReportGenerationStrategy)
+    cloudai.core.Registry().add_report(AIDynamoTestDefinition, AIDynamoReportGenerationStrategy)
+    cloudai.core.Registry().add_report(AiconfiguratorTestDefinition, AiconfiguratorReportGenerationStrategy)
+    cloudai.core.Registry().add_report(DynamoMockerTestDefinition, DynamoMockerReportGenerationStrategy)
+    cloudai.core.Registry().add_report(FioTestDefinition, FioReportGenerationStrategy)
+    cloudai.core.Registry().add_report(NixlPerftestTestDefinition, NIXLKVBenchDummyReport)
+    cloudai.core.Registry().add_report(OSUBenchTestDefinition, OSUBenchReportGenerationStrategy)
+    cloudai.core.Registry().add_report(SglangTestDefinition, SGLangBenchReportGenerationStrategy)
+    cloudai.core.Registry().add_report(VllmTestDefinition, VLLMBenchReportGenerationStrategy)
+    cloudai.core.Registry().add_report(SRTSlurmTestDefinition, SRTSlurmReportGenerationStrategy)
 
-    Registry().add_scenario_report("per_test", PerTestReporter, ReportConfig(enable=True))
-    Registry().add_scenario_report("training", TrainingReporter, ReportConfig(enable=True))
-    Registry().add_scenario_report(
+    cloudai.core.Registry().add_scenario_report("per_test", PerTestReporter, ReportConfig(enable=True))
+    cloudai.core.Registry().add_scenario_report("training", TrainingReporter, ReportConfig(enable=True))
+    cloudai.core.Registry().add_scenario_report(
         "moe_benchmark_throughput",
         MoEBenchmarkThroughputReporter,
         ReportConfig(enable=True),
     )
-    Registry().add_scenario_report("status", StatusReporter, ReportConfig(enable=True))
-    Registry().add_scenario_report("junit", JUnitReporter, ReportConfig(enable=False))
-    Registry().add_scenario_report("dse", DSEReporter, ReportConfig(enable=True))
-    Registry().add_scenario_report("pareto", ParetoReporter, ParetoReportConfig())
-    Registry().add_scenario_report("tarball", TarballReporter, ReportConfig(enable=True))
-    Registry().add_scenario_report("s3", S3UploadReporter, S3UploadConfig(enable=False))
-    Registry().add_scenario_report(
+    cloudai.core.Registry().add_scenario_report("status", StatusReporter, ReportConfig(enable=True))
+    cloudai.core.Registry().add_scenario_report("junit", JUnitReporter, ReportConfig(enable=False))
+    cloudai.core.Registry().add_scenario_report("dse", DSEReporter, ReportConfig(enable=True))
+    cloudai.core.Registry().add_scenario_report("pareto", ParetoReporter, ParetoReportConfig())
+    cloudai.core.Registry().add_scenario_report("tarball", TarballReporter, ReportConfig(enable=True))
+    cloudai.core.Registry().add_scenario_report("s3", S3UploadReporter, S3UploadConfig(enable=False))
+    cloudai.core.Registry().add_scenario_report(
         "nixl_bench_summary",
         NIXLBenchComparisonReport,
         ComparisonReportConfig(enable=True, group_by=["backend", "op_type"]),
     )
-    Registry().add_scenario_report(
+    cloudai.core.Registry().add_scenario_report(
         "nixl_ep_comparison",
         NixlEPComparisonReport,
         ComparisonReportConfig(enable=True),
     )
-    Registry().add_scenario_report(
+    cloudai.core.Registry().add_scenario_report(
         "nccl_comparison", NcclComparisonReport, ComparisonReportConfig(enable=True, group_by=["subtest_name"])
     )
-    Registry().add_scenario_report(
+    cloudai.core.Registry().add_scenario_report(
         "osu_bench_comparison",
         OSUBenchComparisonReport,
         ComparisonReportConfig(enable=True, group_by=["benchmark"]),
     )
-    Registry().add_scenario_report(
+    cloudai.core.Registry().add_scenario_report(
         "ai_dynamo_comparison",
         AIDynamoComparisonReport,
         ComparisonReportConfig(enable=True),
     )
-    Registry().add_scenario_report(
+    cloudai.core.Registry().add_scenario_report(
         "vllm_comparison",
         VLLMComparisonReport,
         ComparisonReportConfig(enable=True),
     )
-    Registry().add_scenario_report(
+    cloudai.core.Registry().add_scenario_report(
         "sglang_comparison",
         SGLangComparisonReport,
         ComparisonReportConfig(enable=True),
     )
 
-    Registry().add_reward_function("inverse", inverse_reward)
-    Registry().add_reward_function("negative", negative_reward)
-    Registry().add_reward_function("identity", identity_reward)
-    Registry().add_reward_function("ai_dynamo_weighted_normalized", ai_dynamo_weighted_normalized_reward)
-    Registry().add_reward_function("ai_dynamo_ratio_normalized", ai_dynamo_ratio_normalized_reward)
-    Registry().add_reward_function("ai_dynamo_log_scale", ai_dynamo_log_scale_reward)
+    cloudai.core.Registry().add_reward_function("inverse", inverse_reward)
+    cloudai.core.Registry().add_reward_function("negative", negative_reward)
+    cloudai.core.Registry().add_reward_function("identity", identity_reward)
+    cloudai.core.Registry().add_reward_function("ai_dynamo_weighted_normalized", ai_dynamo_weighted_normalized_reward)
+    cloudai.core.Registry().add_reward_function("ai_dynamo_ratio_normalized", ai_dynamo_ratio_normalized_reward)
+    cloudai.core.Registry().add_reward_function("ai_dynamo_log_scale", ai_dynamo_log_scale_reward)
 
     register_entrypoint_agents()
     register_entrypoint_reward_functions()
-    register_extensions(Registry())
+    register_extensions(cloudai.core.Registry())
