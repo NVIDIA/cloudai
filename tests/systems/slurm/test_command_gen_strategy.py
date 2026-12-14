@@ -481,6 +481,22 @@ def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
 
     date = "$(date +%Y-%m-%dT%H:%M:%S.%3N%:z)"
     srun = "srun --export=ALL --mpi=none --overlap -N2 --ntasks=2 --ntasks-per-node=1"
+    nvidia_smi_sampler = (
+        f"{srun} --job-name=cloudai-telemetry-nvidia_smi "
+        f"--output={telemetry}/nvidia_smi/node-%N.csv --error={telemetry}/nvidia_smi/node-%N.err "
+        "nvidia-smi --query-gpu=timestamp,index,uuid,power.draw --format=csv -lms 500 "
+        f"2>>{telemetry}/nvidia_smi/srun.err &"
+    )
+    gpus_sampler = (
+        f"{srun} --job-name=cloudai-telemetry-gpus "
+        f"--output={telemetry}/gpus/node-%N.csv --error={telemetry}/gpus/node-%N.err "
+        "nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu --format=csv -lms 1000 "
+        f"2>>{telemetry}/gpus/srun.err &"
+    )
+    sampler_steps = (
+        'CLOUDAI_TELEMETRY_STEPS=$(squeue --noheader --steps --job "$SLURM_JOB_ID" --format="%i %j" 2>/dev/null '
+        "| awk '$2 ~ /^cloudai-telemetry-/ { print $1 }')"
+    )
     start = lines.index(f"rm -rf {telemetry}") - 1
     assert lines[start - 1] == ""
     assert "slurm-metadata.sh" in lines[start - 2]
@@ -491,15 +507,9 @@ def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
         f'echo "num_nodes = 2" > {telemetry}/window.toml',
         f'cloudai_telemetry_mark() {{ local rc=$?; echo "$1 = {date}" >> {telemetry}/window.toml; return $rc; }}',
         "CLOUDAI_TELEMETRY_PIDS=()",
-        f"{srun} --job-name=cloudai-telemetry-nvidia_smi "
-        f"--output={telemetry}/nvidia_smi/node-%N.csv --error={telemetry}/nvidia_smi/node-%N.err "
-        "nvidia-smi --query-gpu=timestamp,index,uuid,power.draw --format=csv -lms 500 "
-        f"2>>{telemetry}/nvidia_smi/srun.err &",
+        nvidia_smi_sampler,
         "CLOUDAI_TELEMETRY_PIDS+=($!)",
-        f"{srun} --job-name=cloudai-telemetry-gpus "
-        f"--output={telemetry}/gpus/node-%N.csv --error={telemetry}/gpus/node-%N.err "
-        "nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu --format=csv -lms 1000 "
-        f"2>>{telemetry}/gpus/srun.err &",
+        gpus_sampler,
         "CLOUDAI_TELEMETRY_PIDS+=($!)",
         "for _ in $(seq 60); do",
         f"    [ \"$(find {telemetry} -name 'node-*.csv' -size +0c | wc -l)\" -ge 4 ] && break",
@@ -516,8 +526,7 @@ def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
         "# not with the one of the commands below, so it is saved first and used for the final exit.",
         "CLOUDAI_WORKLOAD_RC=$?",
         f"grep -q '^end = ' {telemetry}/window.toml || cloudai_telemetry_mark end",
-        'CLOUDAI_TELEMETRY_STEPS=$(squeue --noheader --steps --job "$SLURM_JOB_ID" --format="%i %j" 2>/dev/null '
-        "| awk '$2 ~ /^cloudai-telemetry-/ { print $1 }')",
+        sampler_steps,
         'if [ -n "$CLOUDAI_TELEMETRY_STEPS" ]; then',
         "    scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null",
         "else",

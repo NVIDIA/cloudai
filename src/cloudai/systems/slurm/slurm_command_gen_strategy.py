@@ -388,7 +388,13 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         return sources
 
     def _telemetry_window(self, workload_command: str) -> list[str]:
-        """Record the time right before and right after the workload, leaving its exit code untouched."""
+        """
+        Record the time right before and right after the workload, leaving its exit code untouched.
+
+        The script writes these times to a file instead of CloudAI reading them from Slurm accounting because
+        accounting times of the job include the hooks and the sampler start-up, accounting times of steps are whole
+        seconds and a workload may be several steps, and the file keeps the results directory self-contained.
+        """
         if not self._live_telemetry_sources():
             return [workload_command]
         return [f"{self.TELEMETRY_MARK} start", workload_command, f"{self.TELEMETRY_MARK} end"]
