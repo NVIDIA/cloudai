@@ -179,18 +179,21 @@ class PrometheusTelemetrySource(TelemetrySource):
         _, node_label = config.query_of(counter)
 
         series: dict[tuple[str, str], list[tuple[float, float]]] = {}
-        for line in counter_path.read_text().splitlines():
-            data = json.loads(line)["data"]
-            if data["resultType"] != "matrix":
-                raise ValueError(f"query of '{counter}' returned a {data['resultType']}, not time series")
-            for result in data["result"]:
-                labels: dict[str, str] = result["metric"]
-                node = labels.get(node_label)
-                if node not in nodes:
-                    continue
-                device = ",".join(f"{k}={v}" for k, v in sorted(labels.items()) if k not in (node_label, "__name__"))
-                points = series.setdefault((cast(str, node), device), [])
-                points.extend((float(ts), float(value)) for ts, value in result["values"])
+        with counter_path.open() as counter_file:  # one response at a time; a file can hold hundreds of MB
+            for line in counter_file:
+                data = json.loads(line)["data"]
+                if data["resultType"] != "matrix":
+                    raise ValueError(f"query of '{counter}' returned a {data['resultType']}, not time series")
+                for result in data["result"]:
+                    labels: dict[str, str] = result["metric"]
+                    node = labels.get(node_label)
+                    if node not in nodes:
+                        continue
+                    device = ",".join(
+                        f"{k}={v}" for k, v in sorted(labels.items()) if k not in (node_label, "__name__")
+                    )
+                    points = series.setdefault((cast(str, node), device), [])
+                    points.extend((float(ts), float(value)) for ts, value in result["values"])
 
         expected = int((end - start) / timedelta(milliseconds=config.interval_ms)) + 1
         samples: list[TelemetrySample] = []
