@@ -70,6 +70,17 @@ tx_bps = "rate(node_network_transmit_bytes_total[1m]) * 8"
 ```
 
 - A counter is queried as a metric of that name unless `queries` gives a PromQL expression for it.
+- CloudAI asks the store for the nodes of the job only. For a metric name it adds the matcher itself. In a
+  PromQL expression, write `$nodes` where the node names belong; CloudAI replaces it with a regular expression
+  that matches them:
+
+  ```toml
+  [telemetry.cluster_prom.queries]
+  tx_bps = 'rate(node_network_transmit_bytes_total{Hostname=~"$nodes"}[1m]) * 8'
+  ```
+
+  An expression without `$nodes` returns the series of all nodes the store knows. CloudAI holds a response in
+  memory before it drops the other nodes, so use `$nodes` when the store is large or the interval is short.
 - `node_label` is the label that holds the node name. CloudAI keeps the series whose node label equals the name
   of a node of the job and ignores the rest, so an expression must not aggregate the node label away. A query
   can name its own label:
@@ -86,9 +97,7 @@ tx_bps = "rate(node_network_transmit_bytes_total[1m]) * 8"
 - `max_samples_per_query` is the most points per series asked for in one request and defaults to `10000`.
   Longer windows are split into several requests.
 
-Every request returns the series of all nodes the store knows, and CloudAI holds a response in memory before
-it filters, so add a selector to the expression when the store is large or the interval is short. A failed
-query is recorded in `errors.txt` in the source's directory and never fails the job.
+A failed query is recorded in `errors.txt` in the source's directory and never fails the job.
 
 <Anchor id="find-the-raw-samples" />
 

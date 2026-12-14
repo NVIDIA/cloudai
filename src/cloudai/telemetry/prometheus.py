@@ -35,6 +35,8 @@ COLLECTION_FILE = "collection.toml"
 ERRORS_FILE = "errors.txt"
 COUNTER_NAME = re.compile(r"[A-Za-z_:][A-Za-z0-9_:]*")
 MIN_COVERAGE = 0.95
+NODES_PLACEHOLDER = "$nodes"
+NODE_NAME = re.compile(r"[A-Za-z0-9_.-]+")
 
 
 class PrometheusQuery(BaseModel):
@@ -54,7 +56,11 @@ class PrometheusTelemetryConfig(TelemetryConfig):
     node_label: str
     """Label that holds the node name of a series."""
     queries: dict[str, str | PrometheusQuery] = Field(default_factory=dict)
-    """PromQL expressions by counter name. A counter without an entry is queried as a metric of that name."""
+    """
+    PromQL expressions by counter name. A counter without an entry is queried as a metric of that name.
+
+    ``$nodes`` in an expression is replaced with a regular expression that matches the nodes of the job.
+    """
     settle_s: float = Field(default=0, ge=0)
     """How long after the end of the workload the store needs to hold all of its samples."""
     max_samples_per_query: int = Field(default=10000, gt=0)
@@ -83,14 +89,29 @@ class PrometheusTelemetryConfig(TelemetryConfig):
             return query.query, query.node_label or self.node_label
         return query, self.node_label
 
+    def query_for_nodes(self, counter: str, nodes: list[str]) -> str:
+        """
+        Return the PromQL expression of a counter, asking the store for the series of the given nodes only.
+
+        A metric name gets a matcher on the node label. A PromQL expression is narrowed where it says ``$nodes``;
+        without it the store returns the series of all nodes, and the others are dropped when the response is parsed.
+        """
+        query, node_label = self.query_of(counter)
+        if not nodes or not all(NODE_NAME.fullmatch(node) for node in nodes):
+            return query.replace(NODES_PLACEHOLDER, ".*")
+        matcher = "|".join(node.replace(".", "[.]") for node in nodes)
+        if counter not in self.queries:
+            return f'{query}{{{node_label}=~"{matcher}"}}'
+        return query.replace(NODES_PLACEHOLDER, matcher)
+
 
 class PrometheusTelemetrySource(TelemetrySource):
     """
     Counters queried from a Prometheus-compatible store after the job has ended.
 
-    Each counter is one ``query_range`` over the workload window at a step of ``interval_ms``. The raw output is
-    ``<counter>.jsonl`` with one response per line, as the store returned it. Series of nodes outside the job
-    are ignored when the responses are parsed.
+    Each counter is one ``query_range`` over the workload window at a step of ``interval_ms``, narrowed to the
+    nodes of the job where the expression allows it. The raw output is ``<counter>.jsonl`` with one response
+    per line. Series of nodes outside the job are ignored when the responses are parsed.
     """
 
     def collect_after_job(self, nodes: list[str], start: datetime, end: datetime) -> None:
@@ -106,7 +127,7 @@ class PrometheusTelemetrySource(TelemetrySource):
         errors: list[str] = []
         for counter in config.counters:
             try:
-                self._collect_counter(config, counter, start, end)
+                self._collect_counter(config, counter, nodes, start, end)
             except Exception as e:  # also a response too large to hold in memory must not stop the other counters
                 self._counter_path(counter).unlink(missing_ok=True)  # a partial file must not be read as complete
                 errors.append(f"{counter}: {str(e) or type(e).__name__}")
@@ -117,8 +138,10 @@ class PrometheusTelemetrySource(TelemetrySource):
     def _counter_path(self, counter: str) -> Path:
         return self.output_dir / f"{counter}.jsonl"
 
-    def _collect_counter(self, config: PrometheusTelemetryConfig, counter: str, start: datetime, end: datetime) -> None:
-        query, _ = config.query_of(counter)
+    def _collect_counter(
+        self, config: PrometheusTelemetryConfig, counter: str, nodes: list[str], start: datetime, end: datetime
+    ) -> None:
+        query = config.query_for_nodes(counter, nodes)
         step = timedelta(milliseconds=config.interval_ms)
         with self._counter_path(counter).open("w") as counter_file:
             chunk_start = start
