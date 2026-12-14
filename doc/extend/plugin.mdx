@@ -14,10 +14,21 @@ The setup function receives the `Registry` singleton and CloudAI's shared lazy-i
 
 ```python
 # example_plugin/cloudai_plugin.py
+from __future__ import annotations
+
 import importlib.util
+import typing
+
+if typing.TYPE_CHECKING:
+    import cloudai.core
+    import cloudai.util.lazy_imports
 
 
-def setup(registry, *, lazy_imports):
+def setup(
+    registry: cloudai.core.Registry,
+    *,
+    lazy_imports: cloudai.util.lazy_imports.LazyImports,
+) -> None:
     # Register built-in dependencies of the plugin without importing them.
     lazy_imports.register("example_metrics", "example_plugin.metrics")
 
@@ -31,10 +42,14 @@ def setup(registry, *, lazy_imports):
 
 Use `Registry`'s regular `add_*` methods to register other supported capabilities eagerly. Agent and reward-function registrations can also be deferred using `add_lazy_agent` and `add_lazy_reward_function`.
 
-To override a built-in implementation, use the corresponding `update_*` method. For example, an extension can replace the built-in `grid_search` agent without importing its replacement during setup:
+To override a built-in implementation, use the corresponding `update_*` method. With the same imports as above, an extension can replace the built-in `grid_search` agent without importing its replacement during setup:
 
 ```python
-def setup(registry, *, lazy_imports):
+def setup(
+    registry: cloudai.core.Registry,
+    *,
+    lazy_imports: cloudai.util.lazy_imports.LazyImports,
+) -> None:
     registry.update_lazy_agent("grid_search", "example_plugin.agents:CustomGridSearchAgent")
 ```
 
