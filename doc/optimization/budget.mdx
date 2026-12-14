@@ -19,6 +19,32 @@ NCCL_ALGO = ["Ring", "Tree"]
 This dimension contributes two candidates. Built-in grid search proposes each combination; rejected candidates do not execute;
 `agent_steps` does not cap that Cartesian product.
 
+<Anchor id="run-independent-trials-in-parallel" />
+
+## Run independent trials in parallel
+
+A trial evaluates one proposed configuration. To evaluate both candidates in the
+[NCCL search example](/optimization/search) concurrently, add this table to its test case:
+
+```toml
+[Tests.agent_config]
+max_parallelism = 2
+```
+
+CloudAI keeps at most two trials outstanding, including queued jobs, and fills a free slot from the agent's
+remaining proposals. This setting limits concurrency; it does not reduce the number of candidates or their resource requirements.
+Constraint rejections and cached results take no execution slot. Duplicate proposals share an outstanding trial's result.
+
+Grid search supplies all combinations without waiting for measurements. Other agents decide how many proposals
+they can select before receiving feedback; an agent supplying one at a time still executes serially.
+See [Add an optimization agent](/extend/agent#evaluate-independent-proposals) for the batch interface.
+
+<Warning>
+Concurrent trials share the system and can affect each other's measurements. Allocate enough resources for both
+trials and use parallel execution only when their measurements remain meaningful. Parallel search supports standalone
+and ordinary Slurm execution; it cannot be combined with `pin_nodes`, single-sbatch mode, or Kubernetes.
+</Warning>
+
 <Anchor id="estimate-allocation-cost" />
 
 ## Estimate allocation cost

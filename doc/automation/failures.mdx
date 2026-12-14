@@ -28,6 +28,10 @@ Job submission failures raise `JobSubmissionError` from `cloudai.core`; the runn
 Missing metrics need investigation even when a process completed. Store logs and the generated configuration so
 another process or person can diagnose the cause.
 
+For ordinary scenarios, `cloudai run` returns a nonzero exit code when a job failure aborts execution.
+Set `job_status_check = false` in the scenario to continue after workload failures; those failures remain in the
+experiment output but do not alone cause a nonzero exit code.
+
 <Anchor id="cancellation" />
 
 ## Cancellation

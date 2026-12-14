@@ -17,14 +17,17 @@
 import copy
 import logging
 import math
+import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, cast
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
+from cloudai import core
 from cloudai.core import METRIC_ERROR, BaseRunner, JobSubmissionError, Registry, TestRun
 from cloudai.util.lazy_imports import lazy
 
 from .base_agent import BaseAgentConfig, RewardOverrides
-from .base_gym import BaseGym
+from .base_gym import BaseGym, Proposal, Trial
 from .env_params import EnvParams, ObsLeafDescriptor
 from .trajectory import Trajectory
 
@@ -45,22 +48,15 @@ class CloudAIGymEnv(BaseGym):
         runner: BaseRunner,
         rewards: RewardOverrides,
         max_consecutive_rejected_proposals: int = BaseAgentConfig().max_consecutive_rejected_proposals,
+        max_parallelism: int = 1,
     ):
-        """
-        Initialize the Gym environment using the TestRun object.
-
-        Args:
-            test_run (TestRun): A test run object that encapsulates cmd_args, extra_cmd_args, etc.
-            runner (BaseRunner): The runner object to execute jobs.
-            rewards: Reward / observation overrides from agent config.
-            max_consecutive_rejected_proposals: Rejections allowed before consuming the current sweep step.
-        """
         self.test_run = test_run
         self.original_test_run = copy.deepcopy(test_run)  # Preserve clean state for DSE
         self.runner = runner
         self.rewards = rewards
         self.max_steps = test_run.test.agent_steps
         self.max_consecutive_rejected_proposals = max_consecutive_rejected_proposals
+        self.max_parallelism = max_parallelism
         self._progress = test_run.step
         self._consecutive_rejections = 0
         self.reward_function = Registry().get_reward_function(test_run.test.agent_reward_function)
@@ -69,7 +65,6 @@ class CloudAIGymEnv(BaseGym):
         super().__init__()
 
     def _ranked_dse_candidates(self) -> list[tuple[int, dict[str, str | int | float]]]:
-        """Return valid trial steps and configurations in descending reward order."""
         tr = self.original_test_run
         candidates = [
             row
@@ -83,7 +78,7 @@ class CloudAIGymEnv(BaseGym):
         ]
         return [
             (int(row["step"]), {key: row[f"action.{key}"] for key in tr.param_space})
-            for row in sorted(candidates, key=lambda row: row["reward"], reverse=True)
+            for row in sorted(candidates, key=lambda row: (-row["reward"], row["step"]))
         ]
 
     def update_output(self) -> None:
@@ -98,24 +93,8 @@ class CloudAIGymEnv(BaseGym):
 
     @property
     def upcoming_trial(self) -> int:
-        """
-        Index of the next trial ``step`` will run.
-
-        Logical progress includes executed, cached, failed, and skipped steps. ``TestRun.step`` is
-        assigned this index only for accepted candidates, so rejected proposals below the retry
-        limit do not consume a trial number. ``reset`` peeks at the same next value to report the
-        regime the first ``step`` will apply.
-        """
-        return self.progress + 1
-
-    @property
-    def progress(self) -> int:
-        """Number of logical sweep steps consumed, including skipped steps."""
-        return self._progress
-
-    def _advance_progress(self) -> None:
-        self._progress += 1
-        self._consecutive_rejections = 0
+        """Retries reuse a trial number so environment sampling stays stable."""
+        return self._progress + 1
 
     def define_action_space(self) -> Dict[str, list[Any]]:
         return self.test_run.param_space
@@ -155,96 +134,201 @@ class CloudAIGymEnv(BaseGym):
         del options
         if seed is not None:
             lazy.np.random.seed(seed)
-        self.test_run.current_iteration = 0
         info: dict[str, Any] = {}
         if self.params is not None:
             info["env_params"] = self.params.sample(self.upcoming_trial)
         return self.define_observation_space(), info
 
     def step(self, action: Any) -> Tuple[list, float, bool, dict]:
-        """
-        Execute one step in the environment.
+        results = self.evaluate_batch([(self.upcoming_trial, action)])
+        if not results:
+            raise RuntimeError("Cannot evaluate the action: the runner is shutting down.")
+        result = results[0]
+        info: dict[str, Any] = {"env_params": result.env_params} if self.params is not None else {}
+        return result.observation, result.reward, result.done, info
 
-        Args:
-            action (Any): Action chosen by the agent.
+    def evaluate_batch(self, proposals: Iterable[Proposal], max_steps: Optional[int] = None) -> list[Trial]:
+        """Preserve proposal order for agent feedback despite out-of-order completion."""
+        pending = iter(proposals)
+        trials: list[Trial] = []
+        executing: dict[int, Trial] = {}
+        followers: dict[int, list[Trial]] = {}
+        try:
+            self._start_trials(pending, max_steps, trials, executing, followers)
+            while self.runner.jobs:
+                self._poll_trials(executing, followers)
+                still_running = bool(self.runner.jobs)
+                self._start_trials(pending, max_steps, trials, executing, followers)
+                if still_running:
+                    time.sleep(self.runner.monitor_interval)
+        except BaseException:
+            self.runner.shutdown()
+            raise
+        unfinished = sum(trial.status == "pending" for trial in trials)
+        if self.runner.shutting_down and unfinished:
+            logging.info("DSE is cancelled; %s unfinished proposal(s) are not recorded.", unfinished)
+        return [trial for trial in trials if trial.status != "pending"]
 
-        Returns:
-            Tuple: A tuple containing:
-                - observation (list): Updated system state.
-                - reward (float): Reward for the action taken.
-                - done (bool): Whether the episode is done.
-                - info (dict): Additional info for debugging.
-        """
-        trial = self.upcoming_trial
-        # RNG lives in the env: sample here, then apply action + sample so the run and cache key see them.
-        sampled_env_params = self.params.sample(trial) if self.params else {}
-        info: dict[str, Any] = {"env_params": sampled_env_params} if self.params is not None else {}
-        candidate_test_run = self.test_run.apply_params_set(action, env_params=sampled_env_params)
-        candidate_test_run.step = trial
+    def _start_trials(
+        self,
+        proposals: Iterator[Proposal],
+        max_steps: int | None,
+        trials: list[Trial],
+        executing: dict[int, Trial],
+        followers: dict[int, list[Trial]],
+    ) -> None:
+        while len(self.runner.jobs) < self.max_parallelism and not self.runner.shutting_down:
+            if max_steps is not None and self._progress >= max_steps:
+                break
+            proposal = next(proposals, None)
+            if proposal is None:
+                break
 
-        cached_result = self.get_cached_trajectory_result(action, sampled_env_params)
+            trial_index, action = proposal
+            action = copy.deepcopy(action)  # the agent may reuse its dict for the next proposal
+            step = self.upcoming_trial
+            env_params = self.params.sample(step) if self.params else {}
+            test_run = self.test_run.apply_params_set(action, env_params=env_params)
+            test_run.step = step
+            trial = Trial(trial_index, action, env_params=env_params, step=step)
+            trials.append(trial)
+            logging.info("Proposal %s for step %s: %s", trial_index, step, action)
 
-        if cached_result is not None:
-            self.test_run = candidate_test_run
-            logging.info(
-                "Retrieved cached result from trajectory with reward %s (from step %s). Skipping execution.",
-                cached_result["reward"],
-                cached_result["step"],
+            cached = self.get_cached_trajectory_result(action, env_params)
+            owner = next(
+                (
+                    number
+                    for number, running in executing.items()
+                    if Trajectory.values_match(running.action, action)
+                    and Trajectory.values_match(running.env_params, env_params)
+                ),
+                None,
             )
-            observation = {
-                metric: cached_result[f"observation.{metric}"] for metric in self.test_run.test.agent_metrics
-            }
-            reward = cast(float, cached_result["reward"])
-        else:
-            if not candidate_test_run.test.constraint_check(candidate_test_run, self.runner.system):
-                logging.info("Constraint check failed for step %s", trial)
-                self._consecutive_rejections += 1
-                if self._consecutive_rejections >= self.max_consecutive_rejected_proposals:
-                    logging.info("Skipping DSE step %s after repeated constraint rejections", trial)
-                    self._advance_progress()
-                return [-1.0], self.rewards.constraint_failure, True, info
-
-            self.test_run = candidate_test_run
-
-            new_tr = copy.deepcopy(self.test_run)
-            new_tr.output_path = self.runner.get_job_output_path(new_tr)
-            self.runner.test_scenario.test_runs = [new_tr]
-
-            self.runner.shutting_down = False
-            self.runner.jobs.clear()
-            self.runner.testrun_to_job_map.clear()
-
-            try:
-                self.runner.run()
-            except JobSubmissionError:
-                raise
-            except Exception as e:
-                logging.error(f"Error running step {self.test_run.step}: {e}")
-
-            if self.runner.test_scenario.test_runs and self.runner.test_scenario.test_runs[0].output_path.exists():
-                self.test_run = self.runner.test_scenario.test_runs[0]
+            if cached is not None:
+                logging.info(
+                    "Retrieved cached result from trajectory with reward %s (from step %s). Skipping execution.",
+                    cached["reward"],
+                    cached["step"],
+                )
+                trial.status = "cached"
+                trial.observation = [cached[f"observation.{metric}"] for metric in test_run.test.agent_metrics]
+                trial.reward = float(cached["reward"])
+                trial.output_path = self.iteration_dir / str(cached["step"])
+                self._record(trial, test_run)
+            elif owner is not None:
+                logging.info("Step %s shares the result of step %s, which is still running.", step, owner)
+                followers.setdefault(owner, []).append(trial)
+            elif not test_run.test.constraint_check(test_run, self.runner.system):
+                logging.info("Constraint check failed for step %s", step)
+                trial.step = None
+                trial.status = "rejected"
+                trial.observation = [-1.0]
+                trial.reward = self.rewards.constraint_failure
+                self._record(trial)
             else:
-                self.test_run = copy.deepcopy(self.original_test_run)
-                self.test_run.step = new_tr.step
-                self.test_run.output_path = new_tr.output_path
+                test_run.output_path = self.runner.get_job_output_path(test_run)
+                self._submit_trial(trial, test_run, executing)
 
-            observation = self.get_observation()
-            reward = self.compute_reward(observation)
+            if trial.step is None:
+                self._consecutive_rejections += 1
+                if self._consecutive_rejections < self.max_consecutive_rejected_proposals:
+                    continue
+                logging.info("Skipping DSE step %s after repeated constraint rejections", step)
+            self._progress += 1
+            self._consecutive_rejections = 0
+
+    def _submit_trial(self, trial: Trial, test_run: TestRun, executing: dict[int, Trial]) -> None:
+        error = "the trial was not started"  # e.g. the runner is shutting down
+        try:
+            self.runner.submit_test(test_run)
+        except JobSubmissionError:
+            raise
+        except Exception as e:
+            logging.error(f"Error running step {test_run.step}: {e}")
+            error = str(e)
+        if any(job.test_run is test_run for job in self.runner.jobs):
+            executing[test_run.step] = trial
+            logging.info(f"Running step {test_run.step}; {len(self.runner.jobs)} trial(s) in progress")
+        elif not self.runner.shutting_down:
+            self._complete_trial(trial, test_run, core.JobStatusResult(is_successful=False, error_message=error))
+            self._record(trial, test_run)
+
+    def _poll_trials(self, executing: dict[int, Trial], followers: dict[int, list[Trial]]) -> None:
+        """Bypass scenario fail-fast handling so trial failures stay isolated."""
+        completed = list(self.runner.poll_jobs())
+        ready: list[tuple[Trial, TestRun, core.JobStatusResult]] = []
+        for job, job_status in completed:
+            trial = executing[job.test_run.step]
+            if not job_status.is_successful:
+                if self.runner.shutting_down:
+                    logging.info("Step %s stopped during shutdown.", job.test_run.step)
+                else:
+                    logging.error(f"Step {job.test_run.step} failed: {job_status.error_message}")
+            if self.runner.shutting_down:
+                continue
+            ready.append((trial, job.test_run, job_status))
+            for follower in followers.pop(job.test_run.step, []):
+                ready.append((follower, job.test_run, job_status))
+
+        # Keep proposal order among outcomes discovered by the same polling pass, recording
+        # each outcome before reading the next one's metrics so an error preserves prior rows.
+        for trial, test_run, job_status in sorted(ready, key=lambda item: item[0].step or 0):
+            if self.runner.shutting_down:
+                break
+            if trial.step == test_run.step:
+                self._complete_trial(trial, test_run, job_status)
+            else:
+                source = executing[test_run.step]
+                trial.status = "cached"
+                trial.observation = list(source.observation)
+                trial.reward = source.reward
+                trial.output_path = source.output_path
+            self._record(trial, test_run)
+        for job, _ in completed:
+            del executing[job.test_run.step]
+
+    def _complete_trial(self, trial: Trial, test_run: TestRun, job_status: core.JobStatusResult) -> None:
+        """Read metrics from the completed run, not the serial caller's current run."""
+        observation = self.get_observation(test_run)
+        trial.observation = list(observation.values())
+        trial.reward = self.compute_reward(observation)
+        failed_metrics = [key for key, value in observation.items() if value == self.rewards.metric_failure]
+        if failed_metrics:
+            logging.warning(
+                "Step %s has missing or failed metrics %s in %s.", trial.step, failed_metrics, test_run.output_path
+            )
+        trial.status = "failed" if failed_metrics or not job_status.is_successful else "completed"
+        trial.output_path = test_run.output_path
+
+    def _record(self, trial: Trial, test_run: TestRun | None = None) -> None:
+        """Update the serial view for callers that inspect env.test_run after stepping."""
+        if self.runner.shutting_down:
+            trial.status = "pending"
+            return
+        if trial.done:
+            return
+        if test_run is None or trial.step is None or trial.output_path is None:
+            raise ValueError("Recording an accepted trial requires its run, step and output path")
+        if test_run.step != trial.step:
+            test_run = copy.deepcopy(test_run)
+            test_run.step = trial.step
+        test_run.output_path = trial.output_path
+        self.test_run = test_run
+        observation = dict(zip(test_run.test.agent_metrics, trial.observation, strict=True))
 
         self.trajectory.append(
-            step=self.test_run.step,
-            action=action,
-            reward=reward,
+            step=trial.step,
+            action=trial.action,
+            reward=trial.reward,
             observation=observation,
-            env_params=sampled_env_params,
+            env_params=trial.env_params,
         )
-
-        self._advance_progress()
         logging.info(
-            "Step %s: Observation: %s, Reward: %.4f", trial, [round(obs, 4) for obs in observation.values()], reward
+            "Step %s: Observation: %s, Reward: %.4f",
+            trial.step,
+            [round(obs, 4) for obs in trial.observation],
+            trial.reward,
         )
-
-        return list(observation.values()), reward, False, info
 
     def render(self, mode: str = "human"):
         """
@@ -277,20 +361,15 @@ class CloudAIGymEnv(BaseGym):
         """
         return self.reward_function(list(observation.values()))
 
-    def get_observation(self) -> dict[str, Any]:
-        """
-        Get the observation from the TestRun object.
-
-        Returns:
-            Metric values keyed by configured metric name.
-        """
-        all_metrics = self.test_run.test.agent_metrics
+    def get_observation(self, test_run: TestRun | None = None) -> dict[str, Any]:
+        test_run = self.test_run if test_run is None else test_run
+        all_metrics = test_run.test.agent_metrics
         if not all_metrics:
             raise ValueError("No agent metrics defined for the test run")
 
         observation: dict[str, Any] = {}
         for metric in all_metrics:
-            v = self.test_run.get_metric_value(self.runner.system, metric)
+            v = test_run.get_metric_value(self.runner.system, metric)
             if v is METRIC_ERROR:
                 v = self.rewards.metric_failure
             observation[metric] = v
