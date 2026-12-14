@@ -21,19 +21,20 @@ import math
 import statistics
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Callable, Mapping
 
 import toml
 
 from .registry import Registry
-from .telemetry_source import TelemetrySample
+from .telemetry_source import TELEMETRY_WINDOW_FILE, TelemetrySample
 
 if TYPE_CHECKING:
+    from ..models.telemetry import TelemetryConfig
     from .test_scenario import TestRun
 
 TELEMETRY_METRIC_PREFIX = "telemetry:"
-TELEMETRY_WINDOW_FILE = "window.toml"
 MIN_WINDOW_TOLERANCE = timedelta(seconds=2)
 
 
@@ -94,11 +95,38 @@ def is_telemetry_metric(name: str) -> bool:
     return name.startswith(TELEMETRY_METRIC_PREFIX)
 
 
-def load_window(run_path: Path) -> tuple[datetime, datetime]:
-    """Return the workload window of a run as wall-clock times of the cluster, without a time zone."""
+def check_telemetry_metric(name: str, telemetry: Mapping[str, TelemetryConfig]) -> TelemetryMetric:
+    """
+    Parse a telemetry metric name and check it against the telemetry configured for a run.
+
+    Raises:
+        ValueError: if the name is malformed, its source is not enabled or its counter is not collected.
+    """
+    metric = TelemetryMetric.parse(name)
+    config = telemetry.get(metric.source)
+    if config is None or not config.enable:
+        raise ValueError(f"telemetry source '{metric.source}' is not enabled for this run")
+    if metric.counter not in config.counters:
+        raise ValueError(f"counter '{metric.counter}' is not in the 'counters' of telemetry source '{metric.source}'")
+    return metric
+
+
+def load_window(run_path: Path) -> tuple[datetime, datetime, int]:
+    """Return the workload window of a run, as wall-clock times of the cluster without a time zone, and its nodes."""
     window = toml.load(run_path / "telemetry" / TELEMETRY_WINDOW_FILE)
-    start, end = window["start"], window["end"]  # no "end" means the job did not get past the workload
-    return start.replace(tzinfo=None), end.replace(tzinfo=None)
+    # No "end" means the job did not get past the workload.
+    start, end, num_nodes = window["start"], window["end"], window["num_nodes"]
+    if not isinstance(start, datetime) or not isinstance(end, datetime) or not isinstance(num_nodes, int):
+        raise ValueError(f"{TELEMETRY_WINDOW_FILE} does not hold a start time, an end time and a number of nodes")
+    return start.replace(tzinfo=None), end.replace(tzinfo=None), num_nodes
+
+
+def _check_coverage(device: str, steps: list[int], last_step: int, max_gap: int) -> None:
+    """Raise ValueError unless the steps with samples reach both ends of the window without a long gap."""
+    if steps[0] > max_gap or steps[-1] < last_step - max_gap:
+        raise ValueError(f"samples of {device} do not cover the workload window")
+    if any(later - earlier > max_gap for earlier, later in pairwise(steps)):
+        raise ValueError(f"samples of {device} have a gap in the workload window")
 
 
 def reduce_samples(
@@ -108,10 +136,10 @@ def reduce_samples(
     Reduce samples of one counter to a number: across devices at each point in time, then over the window.
 
     Devices are not sampled at exactly the same instant, so samples are grouped into ``interval`` wide steps
-    from ``start``. A device without a sample in a step keeps its previous value.
+    from ``start``. A device without a sample in a step keeps its previous value, for a short gap only.
 
     Raises:
-        ValueError: if a device has no data near the start or the end of the window.
+        ValueError: if a device has no data in the window, near its start or its end, or for too long inside it.
     """
     by_device: dict[tuple[str, str], dict[int, list[float]]] = {}
     for sample in samples:
@@ -120,12 +148,13 @@ def reduce_samples(
             by_device.setdefault((sample.node, sample.device), {}).setdefault(step, []).append(sample.value)
     if not by_device:
         raise ValueError("no samples in the workload window")
-
+    for node, device in sorted({(sample.node, sample.device) for sample in samples} - by_device.keys()):
+        raise ValueError(f"device {device} on {node} has no samples in the workload window")
     tolerance = max(2 * interval, MIN_WINDOW_TOLERANCE)
-    first_step, last_step = int(tolerance / interval), int((end - start - tolerance) / interval)
     for (node, device), steps in by_device.items():
-        if min(steps) > first_step or max(steps) < last_step:
-            raise ValueError(f"samples of device {device} on {node} do not cover the workload window")
+        _check_coverage(
+            f"device {device} on {node}", sorted(steps), int((end - start) / interval), tolerance // interval
+        )
 
     begin = max(min(steps) for steps in by_device.values())
     finish = max(max(steps) for steps in by_device.values())
@@ -143,18 +172,19 @@ def reduce_samples(
 def telemetry_metric_value(test_run: TestRun, name: str) -> float | None:
     """Return the value of a telemetry metric for a completed run, or None if it cannot be trusted."""
     try:
-        metric = TelemetryMetric.parse(name)
-        config = test_run.telemetry.get(metric.source)
-        if config is None or not config.enable:
-            raise ValueError(f"telemetry source '{metric.source}' is not enabled for this run")
-        source = Registry().telemetry_sources[config.type or metric.source](metric.source, config, test_run.output_path)
-        start, end = load_window(test_run.output_path)
+        metric = check_telemetry_metric(name, test_run.telemetry)
+        config = test_run.telemetry[metric.source]
+        source = Registry().telemetry_source(metric.source, config, test_run.output_path)
+        start, end, num_nodes = load_window(test_run.output_path)
         samples = source.samples(metric.counter)
-        num_nodes = len({sample.node for sample in samples})
-        if not isinstance(test_run.num_nodes, list) and num_nodes < test_run.num_nodes:
-            raise ValueError(f"samples from {num_nodes} of {test_run.num_nodes} nodes")
+        sampled_nodes = len({sample.node for sample in samples if start <= sample.timestamp <= end})
+        if sampled_nodes < num_nodes:
+            raise ValueError(f"samples from {sampled_nodes} of {num_nodes} nodes in the workload window")
         interval = timedelta(milliseconds=config.interval_ms)
-        return reduce_samples(samples, start, end, interval, metric.spatial, metric.temporal)
+        value = reduce_samples(samples, start, end, interval, metric.spatial, metric.temporal)
+        if not math.isfinite(value):
+            raise ValueError(f"the result is {value}")
+        return value
     except (ValueError, KeyError, OSError, toml.TomlDecodeError) as e:
         logging.warning(f"Telemetry metric '{name}' is not available for {test_run.name}: {e}")
         return None

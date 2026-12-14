@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from cloudai.core import Registry, TelemetryConfig, TestScenarioParser
+from cloudai.core import Registry, TelemetryConfig, TestScenarioParser, TestScenarioParsingError
 from cloudai.models.scenario import TestScenarioModel
 from cloudai.models.telemetry import parse_telemetry_spec
 from cloudai.systems.slurm import SlurmSystem
@@ -188,3 +188,33 @@ def test_scenario_switches_off_a_system_source(slurm_system: SlurmSystem) -> Non
     tr = parser._parse_data({**SCENARIO, "telemetry": {"nvidia_smi": {"enable": False}}}).test_runs[0]
 
     assert tr.telemetry["nvidia_smi"].enable is False
+
+
+@pytest.mark.parametrize(
+    "metric,error",
+    [
+        ("telemetry:nvidia_smi:power.draw:sum:mean", None),
+        ("default", None),
+        ("telemetry:nvidia_smi:power.draw:sum:median", "Unknown reduction over time 'median'"),
+        ("telemetry:dcgm:power.draw:mean", "telemetry source 'dcgm' is not enabled for this run"),
+        ("telemetry:gpus:memory.used:mean", "telemetry source 'gpus' is not enabled for this run"),
+        ("telemetry:nvidia_smi:fan.speed:mean", "counter 'fan.speed' is not in the 'counters'"),
+    ],
+)
+def test_telemetry_agent_metrics_are_checked_when_the_scenario_is_loaded(
+    slurm_system: SlurmSystem, metric: str, error: str | None
+) -> None:
+    tdef = NCCLTestDefinition(
+        name="t", description="d", test_template_name="NcclTest", cmd_args=NCCLCmdArgs(docker_image_url="fake://url")
+    )
+    tdef.agent_metrics = [metric]
+    slurm_system.telemetry = parse_telemetry_spec(
+        {"nvidia_smi": NVIDIA_SMI, "gpus": {"type": "nvidia_smi", "counters": ["memory.used"]}}
+    )
+    parser = TestScenarioParser(Path(""), slurm_system, {"t": tdef}, {})
+
+    if error is None:
+        assert parser._parse_data(SCENARIO).test_runs[0].test.agent_metrics == [metric]
+        return
+    with pytest.raises(TestScenarioParsingError, match=f"Test '1' cannot use '{metric}' in agent_metrics: .*{error}"):
+        parser._parse_data(SCENARIO)

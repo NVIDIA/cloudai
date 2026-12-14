@@ -35,7 +35,9 @@ from .core import (
     TestRun,
     TestScenario,
     TestScenarioParsingError,
+    check_telemetry_metric,
     format_validation_error,
+    is_telemetry_metric,
 )
 from .models.scenario import TestRunModel, TestScenarioModel
 from .models.telemetry import TelemetryConfig
@@ -238,8 +240,20 @@ class TestScenarioParser:
             num_nodes_explicit="num_nodes" in test_info.model_fields_set,
             telemetry={**self.system.telemetry, **(scenario_telemetry or {})},
         )
+        self._check_telemetry_metrics(tr)
 
         return tr
+
+    def _check_telemetry_metrics(self, tr: TestRun) -> None:
+        for metric in tr.test.agent_metrics:
+            if not is_telemetry_metric(metric):
+                continue
+            try:
+                check_telemetry_metric(metric, tr.telemetry)
+            except ValueError as e:
+                msg = f"Test '{tr.name}' cannot use '{metric}' in agent_metrics: {e}"
+                logging.error(msg)
+                raise TestScenarioParsingError(msg) from e
 
     def _prepare_tdef(self, test_info: TestRunModel) -> TestDefinition:
         tp = TestParser([self.file_path], self.system)

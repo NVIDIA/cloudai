@@ -121,6 +121,15 @@ def test_samples_outside_the_window_are_ignored() -> None:
             ],
             "device 1 on node01 do not cover the workload window",  # starts 5 s late
         ),
+        (
+            [*grid_samples({"0": [1.0] * 11}), TelemetrySample(START - SECOND, "node01", "1", 1.0)],
+            "device 1 on node01 has no samples in the workload window",  # its sampler died before the workload
+        ),
+        (
+            [s for s in grid_samples({"0": [1.0] * 11}) if not START + 3 * SECOND < s.timestamp < START + 7 * SECOND],
+            "device 0 on node01 have a gap in the workload window",  # 3 samples in a row are missing
+        ),
+        ([s for s in grid_samples({"0": [1.0] * 11}) if s.timestamp != START + 5 * SECOND], None),  # one is
     ],
 )
 def test_samples_must_cover_the_window(samples: list[TelemetrySample], match: str | None) -> None:
@@ -159,7 +168,7 @@ def write_run(run_path: Path, nodes: list[str], window: str | None = None) -> No
             )
         (out / f"node-{node}.csv").write_text("\n".join(rows) + "\n")
     if window is None:
-        window = "start = 2026-12-08T20:00:00.000+02:00\nend = 2026-12-08T20:00:10.500+02:00\n"
+        window = "num_nodes = 2\nstart = 2026-12-08T20:00:00.000+02:00\nend = 2026-12-08T20:00:10.500+02:00\n"
     (run_path / "telemetry" / "window.toml").write_text(window)
 
 
@@ -198,14 +207,22 @@ def test_only_telemetry_metrics_need_no_report(tr: TestRun, slurm_system: System
 
 @pytest.mark.parametrize(
     "case",
-    ["no_files", "node_missing", "no_window_end", "source_disabled", "source_unknown", "counter_unknown", "bad_name"],
+    [
+        "no_files",
+        "node_missing",
+        "no_window_end",
+        "source_disabled",
+        "source_unknown",
+        "counter_unknown",
+        "bad_name",
+    ],
 )
 def test_incomplete_telemetry_is_a_metric_error(tr: TestRun, slurm_system: System, case: str) -> None:
     metric = POWER_SUM
     if case == "node_missing":
         write_run(tr.output_path, ["node01"])
     elif case == "no_window_end":
-        write_run(tr.output_path, ["node01", "node02"], window="start = 2026-12-08T20:00:00.000+02:00\n")
+        write_run(tr.output_path, ["node01", "node02"], window="num_nodes = 2\nstart = 2026-12-08T20:00:00.000+02:00\n")
     elif case != "no_files":
         write_run(tr.output_path, ["node01", "node02"])
     if case == "source_disabled":
@@ -218,6 +235,23 @@ def test_incomplete_telemetry_is_a_metric_error(tr: TestRun, slurm_system: Syste
         metric = "telemetry:nvidia_smi:power.draw:sum:median"
 
     assert tr.get_metric_value(slurm_system, metric) is METRIC_ERROR
+
+
+@pytest.mark.parametrize("case", ["node_stopped_before_window", "gpu_without_values", "window_not_a_time", "nan"])
+def test_telemetry_that_cannot_be_trusted_is_a_metric_error(
+    tr: TestRun, slurm_system: System, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window = 'num_nodes = 2\nstart = "20:00"\nend = "20:10"\n' if case == "window_not_a_time" else None
+    write_run(tr.output_path, ["node01", "node02"], window=window)
+    node02 = tr.output_path / "telemetry" / "nvidia_smi" / "node-node02.csv"
+    if case == "node_stopped_before_window":
+        node02.write_text(node02.read_text().replace("2026/12/08 20:", "2026/12/08 19:"))
+    elif case == "gpu_without_values":
+        node02.write_text(node02.read_text().replace("200.00 W", "[N/A]"))
+    elif case == "nan":  # a source may return values that do not reduce to a number
+        monkeypatch.setattr("cloudai._core.telemetry_metric.reduce_samples", lambda *_: float("nan"))
+
+    assert tr.get_metric_value(slurm_system, POWER_SUM) is METRIC_ERROR
 
 
 def test_metric_name_is_a_trajectory_column(tmp_path: Path) -> None:

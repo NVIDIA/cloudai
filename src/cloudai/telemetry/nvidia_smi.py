@@ -82,6 +82,7 @@ class NvidiaSmiTelemetrySource(TelemetrySource):
 
         node = path.stem[len(NODE_FILE_PREFIX) :]
         result: list[TelemetrySample] = []
+        silent: set[str] = set()
         for line in lines[1:]:
             cells = [cell.strip() for cell in line.split(",")]
             if len(cells) != len(header):
@@ -90,8 +91,14 @@ class NvidiaSmiTelemetrySource(TelemetrySource):
                 timestamp = datetime.strptime(cells[time_idx], TIMESTAMP_FORMAT)
                 value = float(cells[value_idx].split()[0])
             except (ValueError, IndexError):
-                continue  # e.g. "[N/A]" for a counter the GPU does not report
+                silent.add(cells[device_idx])  # e.g. "[N/A]" for a counter the GPU does not report
+                continue
             if not math.isfinite(value):
+                silent.add(cells[device_idx])
                 continue
             result.append(TelemetrySample(timestamp=timestamp, node=node, device=cells[device_idx], value=value))
+        silent -= {sample.device for sample in result}
+        if silent:
+            # Leaving such a GPU out would turn a sum or a mean over GPUs into one over fewer GPUs.
+            raise ValueError(f"GPU {', '.join(sorted(silent))} on {node} reports no value for '{counter}'")
         return result

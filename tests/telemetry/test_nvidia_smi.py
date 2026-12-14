@@ -102,3 +102,18 @@ def test_non_finite_values_are_skipped(tmp_path: Path) -> None:
     (source.output_dir / "node-node01.csv").write_text(HEADER + rows)
 
     assert [s.value for s in source.samples("power.draw")] == [226.43]
+
+
+def test_gpu_that_never_reports_the_counter_is_an_error(tmp_path: Path) -> None:
+    source = NvidiaSmiTelemetrySource("nvidia_smi", NvidiaSmiTelemetryConfig(counters=["power.draw"]), tmp_path)
+    source.output_dir.mkdir(parents=True)
+    (source.output_dir / "node-node01.csv").write_text(
+        "timestamp, index, uuid, power.draw [W]\n"
+        "2026/12/08 20:00:00.000, 0, GPU-0, 100.00 W\n"
+        "2026/12/08 20:00:00.000, 1, GPU-1, [N/A]\n"
+        "2026/12/08 20:00:01.000, 0, GPU-0, [N/A]\n"
+        "2026/12/08 20:00:01.000, 1, GPU-1, [N/A]\n"
+    )
+
+    with pytest.raises(ValueError, match="GPU 1 on node01 reports no value for 'power\\.draw'"):
+        source.samples("power.draw")
