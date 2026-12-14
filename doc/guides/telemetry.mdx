@@ -95,7 +95,8 @@ tx_bps = "rate(node_network_transmit_bytes_total[1m]) * 8"
 - `settle_s` is how long after the workload the store needs to hold all of its samples. CloudAI waits for the
   remainder of that time before it queries. It defaults to `0`.
 - `max_samples_per_query` is the most points per series asked for in one request and defaults to `10000`.
-  Longer windows are split into several requests.
+  Longer windows are split into several requests. CloudAI holds one response in memory at a time, so lower
+  this value when an interval of a few milliseconds makes responses large.
 
 A failed query is recorded in `errors.txt` in the source's directory and never fails the job.
 
