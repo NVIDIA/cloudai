@@ -81,6 +81,13 @@ tx_bps = "rate(node_network_transmit_bytes_total[1m]) * 8"
 
   An expression without `$nodes` returns the series of all nodes the store knows. CloudAI holds a response in
   memory before it drops the other nodes, so use `$nodes` when the store is large or the interval is short.
+- Every series that a query returns is kept point by point. For a counter with many devices per node at an
+  interval of a few milliseconds, combine the devices in the expression and keep the node label:
+
+  ```toml
+  [telemetry.cluster_prom.queries]
+  gpu_tx = 'sum by (Hostname) (gpu_tx_bytes{Hostname=~"$nodes"})'
+  ```
 - `node_label` is the label that holds the node name. CloudAI keeps the series whose node label equals the name
   of a node of the job and ignores the rest, so an expression must not aggregate the node label away. A query
   can name its own label:
