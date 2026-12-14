@@ -15,8 +15,8 @@
 # limitations under the License.
 
 import importlib.metadata
-from typing import Any
 
+from cloudai.core import Registry
 from cloudai.util import lazy_imports
 
 
@@ -36,7 +36,7 @@ def register_entrypoint_reward_functions():
         Registry().add_entrypoint_reward_function(ep.name, ep)
 
 
-def register_extensions(registry: Any) -> None:
+def register_extensions(registry: Registry) -> None:
     """
     Load installed CloudAI extensions after built-in registration completes.
 
