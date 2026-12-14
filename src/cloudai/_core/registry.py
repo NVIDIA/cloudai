@@ -259,6 +259,11 @@ class Registry(metaclass=Singleton):
             self.agent_entrypoints_map.pop(name)
         self.add_entrypoint_agent(name, import_path)
 
+    def update_lazy_agent(self, name: str, import_path: str) -> None:
+        """Create or replace an agent, resolving the replacement only on first use."""
+        self.agent_entrypoints_map[name] = import_path
+        self.agents_map.pop(name, None)
+
     def has_agent(self, name: str) -> bool:
         """Return whether an agent is registered or available as a lazy entry point."""
         return name in self.agents_map or name in self.agent_entrypoints_map
@@ -351,6 +356,11 @@ class Registry(metaclass=Singleton):
         if existing_loader is not None:
             self.reward_function_entrypoints_map.pop(name)
         self.add_entrypoint_reward_function(name, import_path)
+
+    def update_lazy_reward_function(self, name: str, import_path: str) -> None:
+        """Create or replace a reward function, resolving it only on first use."""
+        self.reward_function_entrypoints_map[name] = import_path
+        self.reward_functions_map.pop(name, None)
 
     def has_reward_function(self, name: str) -> bool:
         return name in self.reward_functions_map or name in self.reward_function_entrypoints_map

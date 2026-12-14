@@ -31,4 +31,13 @@ def setup(registry, *, lazy_imports):
 
 Use `Registry`'s regular `add_*` methods to register other supported capabilities eagerly. Agent and reward-function registrations can also be deferred using `add_lazy_agent` and `add_lazy_reward_function`.
 
+To override a built-in implementation, use the corresponding `update_*` method. For example, an extension can replace the built-in `grid_search` agent without importing its replacement during setup:
+
+```python
+def setup(registry, *, lazy_imports):
+    registry.update_lazy_agent("grid_search", "example_plugin.agents:CustomGridSearchAgent")
+```
+
+`update_lazy_agent` and `update_lazy_reward_function` replace an eager implementation, a legacy entry point, or a previous lazy registration. They also create the registration if the name is absent. The replacement is imported, validated, and cached on first use. For eagerly imported implementations, use the existing `update_agent`, `update_system`, `update_runner`, and other `update_*` methods.
+
 The legacy `cloudai.agents` and `cloudai.reward_functions` entry-point groups remain supported during migration. A same-named `add_lazy_agent` or `add_lazy_reward_function` registration from the unified extension takes precedence over its legacy entry point, so a package can publish both formats during a transition. This initial extension API does not yet add Click commands; CLI command extensions will be introduced separately with an explicit bootstrap phase.

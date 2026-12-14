@@ -461,6 +461,34 @@ def test_lazy_agent_import_path_defers_and_caches_module(tmp_path):
         sys.modules.pop("lazy_extension_fixture", None)
 
 
+@pytest.mark.parametrize("previous", ["builtin", "legacy", "lazy", "absent"])
+@pytest.mark.parametrize("kind", ["agent", "reward_function"])
+def test_lazy_override_replaces_registration_and_caches_on_first_use(monkeypatch, kind, previous):
+    registry = Registry()
+    eager_map_name = "agents_map" if kind == "agent" else "reward_functions_map"
+    deferred_map_name = "agent_entrypoints_map" if kind == "agent" else "reward_function_entrypoints_map"
+    eager = {"override": MyAgent} if previous == "builtin" else {}
+    deferred = {"override": object()} if previous in {"legacy", "lazy"} else {}
+    if previous == "lazy":
+        deferred["override"] = "unused.module:Previous"
+    monkeypatch.setattr(Registry, eager_map_name, eager)
+    monkeypatch.setattr(Registry, deferred_map_name, deferred)
+    replacement_path = "cloudai.configurator.grid_search:GridSearchAgent"
+    if kind == "reward_function":
+        replacement_path = "cloudai.configurator.reward_functions:identity_reward"
+
+    with patch("cloudai._core.registry.importlib.import_module", wraps=importlib.import_module) as load:
+        getattr(registry, f"update_lazy_{kind}")("override", replacement_path)
+        load.assert_not_called()
+        assert "override" not in eager
+        assert deferred["override"] == replacement_path
+        replacement = getattr(registry, f"get_{kind}")("override")
+        assert getattr(registry, f"get_{kind}")("override") is replacement
+        load.assert_called_once_with(replacement_path.split(":")[0])
+        assert eager["override"] is replacement
+        assert "override" not in deferred
+
+
 def test_lazy_agent_replaces_legacy_entrypoint_with_same_name():
     class LegacyEP:
         value = "legacy:Agent"
