@@ -17,6 +17,7 @@
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
+from unittest.mock import Mock
 
 import pytest
 
@@ -24,7 +25,7 @@ from cloudai._core.telemetry_metric import TelemetryMetric, is_telemetry_metric,
 from cloudai.configurator import Trajectory
 from cloudai.core import METRIC_ERROR, ReportGenerationStrategy, System, TelemetrySample, TestDefinition, TestRun
 from cloudai.models.workload import CmdArgs
-from cloudai.telemetry import NvidiaSmiTelemetryConfig
+from cloudai.telemetry import NvidiaSmiTelemetryConfig, NvidiaSmiTelemetrySource
 
 START = datetime(2026, 12, 8, 20, 0, 0)
 SECOND = timedelta(seconds=1)
@@ -237,7 +238,9 @@ def test_incomplete_telemetry_is_a_metric_error(tr: TestRun, slurm_system: Syste
     assert tr.get_metric_value(slurm_system, metric) is METRIC_ERROR
 
 
-@pytest.mark.parametrize("case", ["node_stopped_before_window", "gpu_without_values", "window_not_a_time", "nan"])
+@pytest.mark.parametrize(
+    "case", ["node_stopped_before_window", "gpu_without_values", "window_not_a_time", "nan", "out_of_memory"]
+)
 def test_telemetry_that_cannot_be_trusted_is_a_metric_error(
     tr: TestRun, slurm_system: System, case: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -250,6 +253,8 @@ def test_telemetry_that_cannot_be_trusted_is_a_metric_error(
         node02.write_text(node02.read_text().replace("200.00 W", "[N/A]"))
     elif case == "nan":  # a source may return values that do not reduce to a number
         monkeypatch.setattr("cloudai._core.telemetry_metric.reduce_samples", lambda *_: float("nan"))
+    elif case == "out_of_memory":  # millions of samples of a fast source
+        monkeypatch.setattr(NvidiaSmiTelemetrySource, "samples", Mock(side_effect=MemoryError))
 
     assert tr.get_metric_value(slurm_system, POWER_SUM) is METRIC_ERROR
 

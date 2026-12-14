@@ -188,3 +188,9 @@ def telemetry_metric_value(test_run: TestRun, name: str) -> float | None:
     except (ValueError, KeyError, OSError, toml.TomlDecodeError) as e:
         logging.warning(f"Telemetry metric '{name}' is not available for {test_run.name}: {e}")
         return None
+    except MemoryError:
+        logging.warning(
+            f"Telemetry metric '{name}' is not available for {test_run.name}: its samples do not fit in memory. "
+            "Collect fewer series or a longer interval."
+        )
+        return None
