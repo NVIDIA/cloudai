@@ -37,7 +37,7 @@ CloudAI also writes `experiment.json`; write failures are logged, so the file ma
 
 - Workload failures appear in the experiment status.
 - Configuration and setup errors raise exceptions.
-- A job submission failure can raise `SystemExit(1)`; embedded callers must handle it separately from `Exception`.
+- Job submission failures raise `cloudai.core.JobSubmissionError` after the runner requests cancellation of tracked jobs.
 - `on_start` receives the initial experiment and cancellation function after the first attempt to save results, before execution begins.
 - Execution remains synchronous after the callback.
 
