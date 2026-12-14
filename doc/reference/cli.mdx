@@ -47,7 +47,7 @@ cloudai run\
 Pass `--experiment-id today` to use `today` as the experiment ID and save results in
 `<output-dir>/today`. This option is available for both `run` and `dry-run` and works
 with `--output-dir`. The default ID remains `<scenario>_<timestamp>`.
-Custom IDs must be non-empty directory names other than `.` or `..`, without `/`, `\`, or NUL.
+Custom IDs must be non-empty and contain only Unicode letters, decimal digits, dashes (`-`), and underscores (`_`).
 An existing result path causes the command to fail, preserving earlier results.
 
 <Anchor id="dry-run-1" />

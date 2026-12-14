@@ -111,8 +111,10 @@ class Runner:
             current_time = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             results_root = system.output_path / f"{test_scenario.name}_{current_time}"
         else:
-            if not experiment_id or experiment_id in {".", ".."} or any(c in experiment_id for c in "/\\\0"):
-                raise ValueError("Experiment ID must be a non-empty directory name without path separators or NUL.")
+            if not experiment_id or not all(c.isalpha() or c.isdecimal() or c in "-_" for c in experiment_id):
+                raise ValueError(
+                    "Experiment ID must be non-empty and contain only Unicode letters, decimal digits, '-' and '_'."
+                )
             results_root = system.output_path / experiment_id
             results_root.mkdir()
 

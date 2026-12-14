@@ -119,18 +119,23 @@ def test_runner_uses_explicit_class_without_registered_scheduler(slurm_system: S
 
 
 @pytest.mark.parametrize("single_sbatch", [False, True])
+@pytest.mark.parametrize("experiment_id", ["today", "сегодня_运行-\uff12\uff10\uff12\uff16"])
 def test_create_experiment_runner_with_id(
-    slurm_system: SlurmSystem, dse_tr: TestRun, monkeypatch: pytest.MonkeyPatch, single_sbatch: bool
+    slurm_system: SlurmSystem,
+    dse_tr: TestRun,
+    monkeypatch: pytest.MonkeyPatch,
+    single_sbatch: bool,
+    experiment_id: str,
 ) -> None:
     monkeypatch.setattr(SlurmSystem, "update", lambda *_: None)
     scenario = TestScenario(name="scenario", test_runs=[dse_tr])
 
     runner = create_experiment_runner(
-        slurm_system, scenario, mode="dry-run", single_sbatch=single_sbatch, experiment_id="today"
+        slurm_system, scenario, mode="dry-run", single_sbatch=single_sbatch, experiment_id=experiment_id
     )
 
-    assert runner.runner.scenario_root == slurm_system.output_path / "today"
-    assert runner.runner.experiment_output.snapshot().id == "today"
+    assert runner.runner.scenario_root == slurm_system.output_path / experiment_id
+    assert runner.runner.experiment_output.snapshot().id == experiment_id
 
 
 @pytest.mark.parametrize("dep", ["start_post_comp", "start_post_init", "end_post_comp"])

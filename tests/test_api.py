@@ -147,7 +147,7 @@ def test_validate_scenario(
         ("run", True, "cancelled", 0),
     ],
 )
-@pytest.mark.parametrize("experiment_id", [None, "today"])
+@pytest.mark.parametrize("experiment_id", [None, "today", "сегодня_运行-\uff12\uff10\uff12\uff16"])
 @pytest.mark.usefixtures("mock_standalone_execution")
 def test_run_experiment(
     mode: str,
@@ -297,7 +297,36 @@ def test_get_experiment_rejects_invalid_input(
 
 
 @pytest.mark.parametrize(
-    "experiment_id", ["", ".", "..", "../other", "nested/id", "/absolute", "nested\\id", "bad\0id"]
+    "experiment_id",
+    [
+        "",
+        ".",
+        "..",
+        "../other",
+        "nested/id",
+        "/absolute",
+        "nested\\id",
+        "bad\0id",
+        "my run",
+        "today's-run",
+        'today"',
+        "today\nexit 1\n#",
+        "today\rexit",
+        "today\t",
+        "today;echo",
+        "today$(id)",
+        "today`id`",
+        "today&",
+        "today|",
+        "today>file",
+        "today<file",
+        "today*",
+        "today?",
+        "today[0]",
+        "today%j",
+        "today.tgz",
+        "today\u2028exit",
+    ],
 )
 def test_run_experiment_rejects_invalid_id(
     system_config: pathlib.Path, scenario_config: pathlib.Path, experiment_id: str
