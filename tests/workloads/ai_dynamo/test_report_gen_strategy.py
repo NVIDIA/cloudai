@@ -615,7 +615,7 @@ def test_inference_reports(
         },
     )
     test = AIDynamoTestDefinition.model_validate(definition)
-    tr = TestRun("inference", test, nodes, [], output_path=tmp_path)
+    tr = TestRun(test_definition=test.model_copy(update={"id": "inference", "num_nodes": nodes}), output_path=tmp_path)
     slurm_system.gpus_per_node = hardware
     expected = []
     for phase, concurrency, users, total in [("low", 8, None, 1500), ("high", 32, 16, 3000)]:

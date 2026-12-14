@@ -151,6 +151,9 @@ def probe_test_run(
 ) -> TestRun:
     """Build a DSE test run over ``x``; ``behaviour`` sets the ``ProbeTestDefinition`` fields."""
     test = ProbeTestDefinition(
+        id=name,
+        num_nodes=1,
+        reporters={ProbeReport},
         name=name,
         description="probe",
         test_template_name="Probe",
@@ -161,7 +164,7 @@ def probe_test_run(
         agent_reward_function="identity",
         **behaviour,
     )
-    return TestRun(name=name, test=test, num_nodes=1, nodes=[], reports={ProbeReport})
+    return TestRun(test_definition=test)
 
 
 @dataclass

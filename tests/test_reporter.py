@@ -691,17 +691,16 @@ def test_best_dse_config_among_equal_rewards_is_the_earliest_step(
     slurm_system: SlurmSystem, slurm_metadata: SlurmSystemMetadata
 ) -> None:
     dse_case = TestRun(
-        name="dse-case",
-        test=NCCLTestDefinition(
+        test_definition=NCCLTestDefinition(
+            id="dse-case",
+            num_nodes=1,
             name="nccl",
             description="NCCL case",
             test_template_name="NcclTest",
             cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl", ngpus=[1, 2]),
             agent_steps=2,
         ),
-        num_nodes=1,
         nodes=["node1"],
-        iterations=1,
     )
     # Trials are written as they finish, so the rows are not sorted by step.
     steps = [

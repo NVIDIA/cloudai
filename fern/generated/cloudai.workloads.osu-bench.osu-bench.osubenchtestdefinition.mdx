@@ -6,6 +6,18 @@ Test definition for OSU Benchmark test.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.id" />`id` | `str \| None` | `None` |  Constraints: `MinLen(min_length=1)`. |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.num_nodes" />`num_nodes` | `int \| list[int] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.nodes" />`nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.pin_nodes" />`pin_nodes` | `bool` | `False` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.exclude_nodes" />`exclude_nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.weight" />`weight` | `float` | `0.0` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.iterations" />`iterations` | `int` | `1` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.sol" />`sol` | `float \| dict[str, list[cloudai.metrics.SOLTarget]] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.ideal_perf" />`ideal_perf` | `float` | `1.0` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.time_limit" />`time_limit` | `str \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.dependencies" />`dependencies` | `list[cloudai.models.workload.TestRunDependencyModel]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.extra_srun_args" />`extra_srun_args` | `list[str]` | Factory: `list` |  |
 | <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.name" />`name` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.description" />`description` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.osu_bench.osu_bench.OSUBenchTestDefinition.test_template_name" />`test_template_name` | `str` | Required |  |

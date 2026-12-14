@@ -46,7 +46,7 @@ def describe_fields(cls, obj, exclude):
     if not issubclass(cls, pydantic.BaseModel):
         raise TypeError(f"{cls.__name__} is not a Pydantic model")
     for name, field in cls.model_fields.items():
-        if name in exclude:
+        if name in exclude or field.exclude:
             continue
         source = obj.all_members.get(name)
         description = field.description or (source.docstring.value if source and source.docstring else "")

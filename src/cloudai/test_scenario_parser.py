@@ -157,32 +157,34 @@ class TestScenarioParser:
                 logging.error(msg)
                 raise TestScenarioParsingError(msg)
 
+        self._warn_unsupported_hooks(ts_model)
+
+        runs = [
+            self._create_test_run(test_info, normalized_weight, pre_test, post_test, ts_model.sol)
+            for test_info in ts_model.tests
+        ]
+        test_runs_by_id = {run.name: run for run in runs}
+        for run in runs:
+            run.dependencies = {
+                dep.type: TestDependency(test_run=test_runs_by_id[dep.id]) for dep in run.test.dependencies
+            }
+
+        ts_model.test_runs = runs
+        return ts_model
+
+    def _warn_unsupported_hooks(self, scenario: TestScenario) -> None:
         # verify-configs parses scenarios against a mocked System without a scheduler.
         scheduler = getattr(self.system, "scheduler", None)
         if (
-            (pre_test is not None or post_test is not None)
+            (scenario.pre_test is not None or scenario.post_test is not None)
             and isinstance(scheduler, str)
             and scheduler.lower() != "slurm"
         ):
             logging.warning(
-                f"Scenario '{ts_model.name}' sets pre_test/post_test hooks, but hook execution is only "
+                f"Scenario '{scenario.name}' sets pre_test/post_test hooks, but hook execution is only "
                 f"implemented for the Slurm scheduler. The '{scheduler}' scheduler will run "
                 "the scenario's own tests normally and silently skip the configured hooks."
             )
-
-        test_runs_by_id: dict[str, TestRun] = {
-            trm.id: self._create_test_run(trm, normalized_weight, pre_test, post_test, ts_model.sol)
-            for trm in ts_model.tests
-        }
-
-        for test_info in ts_model.tests:
-            tr = test_runs_by_id[test_info.id]
-            tr.dependencies = {
-                dep.type: TestDependency(test_run=test_runs_by_id[dep.id]) for dep in test_info.dependencies
-            }
-
-        ts_model.test_runs = list(test_runs_by_id.values())
-        return ts_model
 
     def _create_test_run(
         self,

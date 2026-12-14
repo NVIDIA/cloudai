@@ -129,7 +129,7 @@ def _validate_parallel_dse_config(test_run: TestRun, system: System, max_paralle
         return None
     if system.scheduler == "kubernetes":
         return "Parallel DSE trials are not supported on Kubernetes: trial resources are not isolated."
-    if test_run.pin_nodes:
+    if test_run.test.pin_nodes:
         return f"'pin_nodes' is not supported with 'max_parallelism' greater than 1 (test '{test_run.name}')."
     return None
 

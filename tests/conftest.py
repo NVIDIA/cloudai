@@ -277,7 +277,7 @@ def nccl_tr(tmp_path: Path) -> TestRun:
 
 @pytest.fixture
 def recorded_reader_report(dse_tr, slurm_system):
-    dse_tr.iterations = 1
+    dse_tr.test.iterations = 1
     directory = slurm_system.output_path / dse_tr.name / "0"
     for step in (0, 1):
         step_dir = directory / str(step)

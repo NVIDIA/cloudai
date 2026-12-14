@@ -6,6 +6,18 @@ Test object for running Aiconfigurator predictor as a workload.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.id" />`id` | `str \| None` | `None` |  Constraints: `MinLen(min_length=1)`. |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.num_nodes" />`num_nodes` | `int \| list[int] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.nodes" />`nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.pin_nodes" />`pin_nodes` | `bool` | `False` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.exclude_nodes" />`exclude_nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.weight" />`weight` | `float` | `0.0` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.iterations" />`iterations` | `int` | `1` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.sol" />`sol` | `float \| dict[str, list[cloudai.metrics.SOLTarget]] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.ideal_perf" />`ideal_perf` | `float` | `1.0` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.time_limit" />`time_limit` | `str \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.dependencies" />`dependencies` | `list[cloudai.models.workload.TestRunDependencyModel]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.extra_srun_args" />`extra_srun_args` | `list[str]` | Factory: `list` |  |
 | <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.name" />`name` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.description" />`description` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.aiconfig.aiconfigurator.AiconfiguratorTestDefinition.test_template_name" />`test_template_name` | `str` | Required |  |

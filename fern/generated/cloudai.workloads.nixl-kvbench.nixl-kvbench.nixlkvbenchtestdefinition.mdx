@@ -6,6 +6,18 @@ Test definition for NIXL KVBench.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.id" />`id` | `str \| None` | `None` |  Constraints: `MinLen(min_length=1)`. |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.num_nodes" />`num_nodes` | `int \| list[int] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.nodes" />`nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.pin_nodes" />`pin_nodes` | `bool` | `False` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.exclude_nodes" />`exclude_nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.weight" />`weight` | `float` | `0.0` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.iterations" />`iterations` | `int` | `1` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.sol" />`sol` | `float \| dict[str, list[cloudai.metrics.SOLTarget]] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.ideal_perf" />`ideal_perf` | `float` | `1.0` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.time_limit" />`time_limit` | `str \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.dependencies" />`dependencies` | `list[cloudai.models.workload.TestRunDependencyModel]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.extra_srun_args" />`extra_srun_args` | `list[str]` | Factory: `list` |  |
 | <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.name" />`name` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.description" />`description` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition.test_template_name" />`test_template_name` | `str` | Required |  |

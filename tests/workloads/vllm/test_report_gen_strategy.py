@@ -222,7 +222,7 @@ def test_inference_reports(
 ) -> None:
     definition = cloudai.util.deep_merge(INFERENCE_DEFINITION, overrides)
     test = VllmTestDefinition.model_validate(definition)
-    tr = TestRun("vllm", test, nodes, [], output_path=tmp_path)
+    tr = TestRun(test_definition=test.model_copy(update={"id": "vllm", "num_nodes": nodes}), output_path=tmp_path)
     (tmp_path / "vllm-bench.json").write_text(
         json.dumps(
             {
