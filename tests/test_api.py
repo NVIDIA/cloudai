@@ -147,9 +147,11 @@ def test_validate_scenario(
         ("run", True, "cancelled", 0),
     ],
 )
+@pytest.mark.parametrize("experiment_id", [None, "today"])
 @pytest.mark.usefixtures("mock_standalone_execution")
 def test_run_experiment(
     mode: str,
+    experiment_id: str | None,
     cancel_on_start: bool,
     expected_status: str,
     expected_runs: int,
@@ -178,6 +180,7 @@ def test_run_experiment(
         scenario_config,
         system_config,
         mode=mode,
+        experiment_id=experiment_id,
         on_start=on_start,
     )
 
@@ -190,6 +193,10 @@ def test_run_experiment(
     assert experiment.status == expected_status
     assert len(experiment.tests[0].runs) == expected_runs
     assert experiment.id == pathlib.Path(experiment.path).name
+    if experiment_id is not None:
+        assert experiment.id == experiment_id
+    else:
+        assert experiment.id.startswith("api-test_")
     assert signal.getsignal(signal.SIGINT) == signal_handler
 
     if expected_status == "failed":
@@ -287,3 +294,27 @@ def test_get_experiment_rejects_invalid_input(
 
     with pytest.raises(ValueError, match=message):
         cloudai.api.get_experiment(exp_id, system_config)
+
+
+@pytest.mark.parametrize(
+    "experiment_id", ["", ".", "..", "../other", "nested/id", "/absolute", "nested\\id", "bad\0id"]
+)
+def test_run_experiment_rejects_invalid_id(
+    system_config: pathlib.Path, scenario_config: pathlib.Path, experiment_id: str
+) -> None:
+    with pytest.raises(ValueError, match="Experiment ID must"):
+        cloudai.api.run_experiment(scenario_config, system_config, experiment_id=experiment_id)
+
+
+@pytest.mark.usefixtures("mock_standalone_execution")
+def test_run_experiment_rejects_existing_id(system_config: pathlib.Path, scenario_config: pathlib.Path) -> None:
+    experiment = cloudai.api.run_experiment(scenario_config, system_config, mode="dry-run", experiment_id="today")
+    experiment_file = pathlib.Path(experiment.path) / "experiment.json"
+    original = experiment_file.read_bytes()
+
+    with pytest.raises(FileExistsError):
+        cloudai.api.run_experiment(scenario_config, system_config, mode="dry-run", experiment_id="today")
+
+    assert experiment_file.read_bytes() == original
+    assert cloudai.api.get_experiment("today", system_config) == experiment
+    assert cloudai.api.list_experiments(system_config) == [("today", pathlib.Path(experiment.path))]

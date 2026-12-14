@@ -225,6 +225,7 @@ def test_cli_reports_ordinary_scenario_failure_policy(
         output_dir=None,
         mode="run",
         single_sbatch=False,
+        experiment_id=None,
         enable_cache_without_check=False,
     )
 

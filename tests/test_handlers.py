@@ -43,6 +43,7 @@ from cloudai.core import (
 )
 from cloudai.handlers import (
     _validate_parallel_dse_config,
+    create_experiment_runner,
     execute_experiment,
     handle_dse_job,
     prepare_installation,
@@ -115,6 +116,21 @@ def test_runner_uses_explicit_class_without_registered_scheduler(slurm_system: S
     runner = Runner(mode="dry-run", system=slurm_system, test_scenario=scenario, runner_class=SlurmRunner)
 
     assert isinstance(runner.runner, SlurmRunner)
+
+
+@pytest.mark.parametrize("single_sbatch", [False, True])
+def test_create_experiment_runner_with_id(
+    slurm_system: SlurmSystem, dse_tr: TestRun, monkeypatch: pytest.MonkeyPatch, single_sbatch: bool
+) -> None:
+    monkeypatch.setattr(SlurmSystem, "update", lambda *_: None)
+    scenario = TestScenario(name="scenario", test_runs=[dse_tr])
+
+    runner = create_experiment_runner(
+        slurm_system, scenario, mode="dry-run", single_sbatch=single_sbatch, experiment_id="today"
+    )
+
+    assert runner.runner.scenario_root == slurm_system.output_path / "today"
+    assert runner.runner.experiment_output.snapshot().id == "today"
 
 
 @pytest.mark.parametrize("dep", ["start_post_comp", "start_post_init", "end_post_comp"])

@@ -52,9 +52,14 @@ class Runner:
         test_scenario: TestScenario,
         *,
         runner_class: type[BaseRunner] | None = None,
+        experiment_id: str | None = None,
     ):
         logging.info(f"Initializing Runner [{mode.upper()}] mode")
-        if runner_class is None:
+        if experiment_id is not None:
+            self.runner = self.create_runner(
+                mode, system, test_scenario, runner_class=runner_class, experiment_id=experiment_id
+            )
+        elif runner_class is None:
             warnings.warn(
                 "Runner.create_runner() compatibility with its former three-argument signature is deprecated and "
                 "will be removed in CloudAI 1.9.1.",
@@ -72,6 +77,7 @@ class Runner:
         test_scenario: TestScenario,
         *,
         runner_class: type[BaseRunner] | None = None,
+        experiment_id: str | None = None,
     ) -> BaseRunner:
         """
         Dynamically create a runner instance based on the system's scheduler type.
@@ -81,6 +87,7 @@ class Runner:
             system (System): The system configuration.
             test_scenario (TestScenario): The test scenario to run.
             runner_class (type[BaseRunner] | None): Override for this invocation.
+            experiment_id (str | None): Result directory name; defaults to the scenario name and timestamp.
 
         Returns:
             BaseRunner: A runner instance suitable for the system.
@@ -100,8 +107,14 @@ class Runner:
 
         if not system.output_path.exists():
             system.output_path.mkdir()
-        current_time = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        results_root = system.output_path / f"{test_scenario.name}_{current_time}"
+        if experiment_id is None:
+            current_time = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+            results_root = system.output_path / f"{test_scenario.name}_{current_time}"
+        else:
+            if not experiment_id or experiment_id in {".", ".."} or any(c in experiment_id for c in "/\\\0"):
+                raise ValueError("Experiment ID must be a non-empty directory name without path separators or NUL.")
+            results_root = system.output_path / experiment_id
+            results_root.mkdir()
 
         return runner_class(mode, system, test_scenario, results_root)
 

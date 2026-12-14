@@ -43,10 +43,16 @@ CloudAI also writes `experiment.json`; write failures are logged, so the file ma
 
 | Option | Use |
 | --- | --- |
+| `experiment_id="today"` | Use `today` as the experiment ID and result directory name. |
 | `mode="dry-run"` | Generate commands without running workloads. |
 | `single_sbatch=True` | Execute through one Slurm allocation. |
 | `hook_dir` | Select a custom hook directory. |
 | `on_start` | Connect experiment startup and cancellation to your application. |
+
+Omitting `experiment_id` keeps the default `<scenario>_<timestamp>` ID.
+A custom ID must be a non-empty directory name other than `.` or `..`, without `/`, `\`, or NUL.
+Results are saved under the system output directory. Invalid IDs raise `ValueError`;
+an existing result path raises `FileExistsError` so earlier results are preserved.
 
 <Anchor id="find-saved-experiments" />
 
