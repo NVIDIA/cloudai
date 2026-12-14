@@ -16,6 +16,7 @@ The setup function receives the `Registry` singleton and CloudAI's shared lazy-i
 # example_plugin/cloudai_plugin.py
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
 import typing
 
@@ -35,14 +36,21 @@ def setup(
     # find_spec checks whether the top-level package is discoverable. It does
     # not import torch or the agent implementation module.
     if importlib.util.find_spec("torch") is not None:
-        registry.add_lazy_agent("torch_agent", "example_plugin.agents.torch_agent:TorchAgent")
+        registry.add_agent(
+            "torch_agent",
+            importlib.metadata.EntryPoint(
+                name="torch_agent",
+                value="example_plugin.agents.torch_agent:TorchAgent",
+                group="cloudai.agents",
+            ),
+        )
 ```
 
-`Registry.add_lazy_agent` stores the import reference. CloudAI imports and validates the agent module only if that agent is selected. Keep the setup module lightweight: importing the extension entry point necessarily imports the module containing `setup`, so avoid importing optional frameworks or agent implementation modules at its top level.
+Pass an implementation directly to register it eagerly, or pass an `importlib.metadata.EntryPoint` to defer its import. Both `add_agent` and `add_reward_function` accept either form. CloudAI resolves entry points with `EntryPoint.load()`, validates the result, and caches it on first use.
 
-Use `Registry`'s regular `add_*` methods to register other supported capabilities eagerly. Agent and reward-function registrations can also be deferred using `add_lazy_agent` and `add_lazy_reward_function`.
+Keep the setup module lightweight. Loading the extension imports its package and setup module, so avoid importing heavy dependencies or agent implementation modules at their top level.
 
-To override a built-in implementation, use the corresponding `update_*` method. With the same imports as above, an extension can replace the built-in `grid_search` agent without importing its replacement during setup:
+Use `add_*` for a new name and `update_*` to create or explicitly replace a registration, including a built-in. For example, with the same imports as above:
 
 ```python
 def setup(
@@ -50,9 +58,18 @@ def setup(
     *,
     lazy_imports: cloudai.util.lazy_imports.LazyImports,
 ) -> None:
-    registry.update_lazy_agent("grid_search", "example_plugin.agents:CustomGridSearchAgent")
+    registry.update_agent(
+        "grid_search",
+        importlib.metadata.EntryPoint(
+            name="grid_search",
+            value="example_plugin.agents:CustomGridSearchAgent",
+            group="cloudai.agents",
+        ),
+    )
 ```
 
-`update_lazy_agent` and `update_lazy_reward_function` replace an eager implementation, a legacy entry point, or a previous lazy registration. They also create the registration if the name is absent. The replacement is imported, validated, and cached on first use. For eagerly imported implementations, use the existing `update_agent`, `update_system`, `update_runner`, and other `update_*` methods.
+Replacing a registration discards its cached implementation, if any. Passing a class or function replaces it eagerly; passing an entry point keeps the replacement deferred. Other registry entities continue to use their existing `add_*` and `update_*` methods with concrete implementations.
 
-The legacy `cloudai.agents` and `cloudai.reward_functions` entry-point groups remain supported during migration. A same-named `add_lazy_agent` or `add_lazy_reward_function` registration from the unified extension takes precedence over its legacy entry point, so a package can publish both formats during a transition. This initial extension API does not yet add Click commands; CLI command extensions will be introduced separately with an explicit bootstrap phase.
+The `cloudai.agents` and `cloudai.reward_functions` discovery groups remain supported and feed the same registration methods. Choose either a dedicated entry point or plugin setup for each registration: duplicate names raise an error regardless of how they were discovered.
+
+Code calling `add_entrypoint_agent` or `add_entrypoint_reward_function` should now pass the same entry-point object to `add_agent` or `add_reward_function`, respectively.

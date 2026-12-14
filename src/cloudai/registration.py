@@ -24,14 +24,14 @@ def register_entrypoint_agents():
 
     eps = importlib.metadata.entry_points(group="cloudai.agents")
     for ep in eps:
-        cloudai.core.Registry().add_entrypoint_agent(ep.name, ep)
+        cloudai.core.Registry().add_agent(ep.name, ep)
 
 
 def register_entrypoint_reward_functions():
 
     eps = importlib.metadata.entry_points(group="cloudai.reward_functions")
     for ep in eps:
-        cloudai.core.Registry().add_entrypoint_reward_function(ep.name, ep)
+        cloudai.core.Registry().add_reward_function(ep.name, ep)
 
 
 def register_extensions(registry: cloudai.core.Registry) -> None:
