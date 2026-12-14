@@ -16,8 +16,8 @@
 
 import importlib.metadata
 
-from cloudai.core import Registry
-from cloudai.util import lazy_imports
+import cloudai.core
+import cloudai.util.lazy_imports
 
 
 def register_entrypoint_agents():
@@ -36,7 +36,7 @@ def register_entrypoint_reward_functions():
         Registry().add_entrypoint_reward_function(ep.name, ep)
 
 
-def register_extensions(registry: Registry) -> None:
+def register_extensions(registry: cloudai.core.Registry) -> None:
     """
     Load installed CloudAI extensions after built-in registration completes.
 
@@ -48,7 +48,7 @@ def register_extensions(registry: Registry) -> None:
             setup = ep.load()
             if not callable(setup):
                 raise TypeError(f"CloudAI extension '{ep.name}' must resolve to a callable setup function.")
-            setup(registry, lazy_imports=lazy_imports.lazy)
+            setup(registry, lazy_imports=cloudai.util.lazy_imports.lazy)
         except Exception as exc:
             raise RuntimeError(f"Failed to initialize CloudAI extension '{ep.name}'.") from exc
 
