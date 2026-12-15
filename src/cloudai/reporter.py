@@ -48,21 +48,20 @@ class ReportItem:
     nodes: Optional[str] = None
     is_successful: Optional[bool] = None
     error_message: str = ""
-    cancelled: bool = False
+    status: cloudai.models.output.Status = "unknown"
 
     @classmethod
     def from_test_runs(cls, test_runs: list[TestRun], results_root: Path) -> list["ReportItem"]:
         report_items: list[ReportItem] = []
-        cancelled_paths: set[Path] = set()
+        saved_statuses: dict[Path, cloudai.models.output.Status] | None = None
         experiment_file = results_root / "experiment.json"
         if experiment_file.exists():
             try:
                 experiment = cloudai.models.output.Experiment.model_validate_json(experiment_file.read_text())
-                cancelled_paths = {
-                    Path(run.path).absolute()
+                saved_statuses = {
+                    (results_root / Path(run.path).relative_to(experiment.path)).absolute(): run.status
                     for test in experiment.tests
                     for run in test.runs
-                    if run.status == "cancelled"
                 }
             except (OSError, ValueError) as exc:
                 logging.warning("Cannot read experiment status for scenario report: %s", exc)
@@ -72,10 +71,15 @@ class ReportItem:
                 ri.logs_path = f"./{tr.output_path.relative_to(results_root)}"
             if metadata := load_system_metadata(tr.output_path, results_root):
                 ri.nodes = metadata.slurm.node_list
-            status = tr.test.was_run_successful(tr)
-            ri.is_successful = status.is_successful
-            ri.error_message = status.error_message
-            ri.cancelled = tr.output_path.absolute() in cancelled_paths
+            if saved_statuses is not None:
+                ri.status = saved_statuses.get(tr.output_path.absolute(), "unknown")
+                if ri.status in ("completed", "failed"):
+                    ri.is_successful = ri.status == "completed"
+            else:
+                result = tr.test.was_run_successful(tr)
+                ri.is_successful = result.is_successful
+                ri.error_message = result.error_message
+                ri.status = "completed" if result.is_successful else "failed"
             report_items.append(ri)
 
         return report_items
@@ -142,10 +146,12 @@ class StatusReporter(Reporter):
             table.add_column(col, overflow="fold")
 
         for tr, item in zip(self.trs, ReportItem.from_test_runs(self.trs, self.results_root), strict=True):
-            if item.cancelled:
-                sts_text = "[bold][yellow]CANCELLED[/yellow][/bold]"
+            if item.status == "completed":
+                sts_text = "[bold][green]PASSED[/green][/bold]"
+            elif item.status == "failed":
+                sts_text = "[bold][red]FAILED[/red][/bold]"
             else:
-                sts_text = f"[bold]{'[green]PASSED[/green]' if item.is_successful else '[red]FAILED[/red]'}[/bold]"
+                sts_text = f"[bold][yellow]{item.status.upper()}[/yellow][/bold]"
             display_path = str(tr.output_path.absolute())
             with contextlib.suppress(ValueError):
                 display_path = str(tr.output_path.absolute().relative_to(Path.cwd()))

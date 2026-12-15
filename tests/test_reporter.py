@@ -422,8 +422,6 @@ class TestSlurmReportItem:
         assert report_item.nodes == slurm_metadata.slurm.node_list
 
     def test_records_passing_status(self, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch) -> None:
-        from cloudai.core import JobStatusResult
-
         run_dir = slurm_system.output_path / "run_dir"
         run_dir.mkdir(parents=True, exist_ok=True)
         tr = TestRun(
@@ -447,8 +445,6 @@ class TestSlurmReportItem:
     def test_records_failing_status_and_message(
         self, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from cloudai.core import JobStatusResult
-
         run_dir = slurm_system.output_path / "run_dir"
         run_dir.mkdir(parents=True, exist_ok=True)
         tr = TestRun(
@@ -472,16 +468,21 @@ class TestSlurmReportItem:
         assert report_item.error_message == "command failed"
 
 
+@pytest.mark.parametrize("invalid_snapshot", [False, True])
 def test_scenario_report_shows_pass_fail_status(
-    slurm_system: SlurmSystem, benchmark_tr: TestRun, monkeypatch: pytest.MonkeyPatch
+    slurm_system: SlurmSystem,
+    benchmark_tr: TestRun,
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_snapshot: bool,
 ) -> None:
     """Regression test for the bug where the saved HTML report never recorded pass/fail,
     only the terminal summary did."""
-    from cloudai.core import JobStatusResult
-
     monkeypatch.setattr(
         type(benchmark_tr.test), "was_run_successful", lambda self, tr: JobStatusResult(False, "command failed")
     )
+
+    if invalid_snapshot:
+        (slurm_system.output_path / "experiment.json").write_text("invalid JSON")
 
     reporter = StatusReporter(
         slurm_system,
@@ -496,32 +497,48 @@ def test_scenario_report_shows_pass_fail_status(
     assert "command failed" in report_html
 
 
-@pytest.mark.parametrize("workload_successful", [False, True])
-def test_scenario_report_preserves_cancellation(
+@pytest.mark.parametrize(
+    ("saved_status", "expected_label"),
+    [
+        ("completed", "PASSED"),
+        ("failed", "FAILED"),
+        ("cancelled", "CANCELLED"),
+        ("pending", "PENDING"),
+        ("running", "RUNNING"),
+        ("unknown", "UNKNOWN"),
+    ],
+)
+def test_scenario_report_uses_saved_run_statuses(
     slurm_system: SlurmSystem,
     benchmark_tr: TestRun,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    workload_successful: bool,
+    saved_status: cloudai.models.output.Status,
+    expected_label: str,
 ) -> None:
-    monkeypatch.setattr(type(benchmark_tr.test), "was_run_successful", lambda *_: JobStatusResult(workload_successful))
+    monkeypatch.setattr(
+        type(benchmark_tr.test), "was_run_successful", lambda *_: pytest.fail("Saved status must be authoritative")
+    )
+    # Reports can be regenerated after copying results to another directory.
+    saved_root = Path("/results/original")
     experiment = cloudai.models.output.Experiment(
         id="experiment",
         name="scenario",
         system_name="system",
         status="cancelled",
-        path=str(slurm_system.output_path),
+        path=str(saved_root),
         tests=[
             cloudai.models.output.Test(
                 id=benchmark_tr.name,
                 name=benchmark_tr.name,
-                path=str(benchmark_tr.output_path),
+                path=str(saved_root / benchmark_tr.name),
                 runs=[
                     cloudai.models.output.Run(
-                        path=str((slurm_system.output_path / benchmark_tr.name / "0").absolute()),
-                        jobid="123",
-                        status="cancelled",
+                        path=str(saved_root / benchmark_tr.name / str(iteration)),
+                        jobid=str(iteration),
+                        status=status,
                     )
+                    for iteration, status in enumerate(("completed", saved_status))
                 ],
             )
         ],
@@ -536,9 +553,13 @@ def test_scenario_report_preserves_cancellation(
     with caplog.at_level("INFO"):
         reporter.generate()
 
-    assert "CANCELLED" in (slurm_system.output_path / "scenario.html").read_text()
-    assert caplog.text.count("CANCELLED") == 1
-    assert caplog.text.count("PASSED" if workload_successful else "FAILED") == 2
+    report_html = (slurm_system.output_path / "scenario.html").read_text()
+    assert "PASSED" in report_html  # The completed iteration stays completed despite experiment cancellation.
+    assert expected_label in report_html
+    assert "UNKNOWN" in report_html  # An execution absent from the snapshot has no known outcome.
+    assert caplog.text.count("PASSED") == 1 + int(saved_status == "completed")
+    assert expected_label in caplog.text
+    assert caplog.text.count("UNKNOWN") == 1 + int(saved_status == "unknown")
 
 
 def test_scenario_report_escapes_error_message(
@@ -546,8 +567,6 @@ def test_scenario_report_escapes_error_message(
 ) -> None:
     """Error messages are attacker/tool-controlled output and must be escaped before
     being embedded in the saved HTML report."""
-    from cloudai.core import JobStatusResult
-
     monkeypatch.setattr(
         type(benchmark_tr.test),
         "was_run_successful",
@@ -593,8 +612,6 @@ def test_junit_reporter_generates_testcases_with_status_logs_and_duration(
 
     def was_run_successful(tr: TestRun):
         successful, message = statuses[tr.output_path]
-        from cloudai.core import JobStatusResult
-
         return JobStatusResult(successful, message)
 
     monkeypatch.setattr(type(benchmark_tr.test), "was_run_successful", lambda self, tr: was_run_successful(tr))

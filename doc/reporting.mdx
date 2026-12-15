@@ -48,6 +48,11 @@ CloudAI writes `experiment.json` in each scenario's results directory.
 - `unknown` status means the outcome could not be determined.
 - Dry runs record scenario and case details without launching workloads.
 
+Terminal and HTML scenario summaries use the individual run statuses saved in `experiment.json`.
+A cancelled experiment can contain both completed and cancelled runs; executions absent from the saved
+snapshot appear as `UNKNOWN`. If `experiment.json` is missing or cannot be read, these summaries fall
+back to workload output checks.
+
 Live `runs` status tracking:
 
 - Standalone jobs are `running` from submission.
