@@ -34,9 +34,9 @@ class TelemetryConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    type: str | None = None
-    enable: bool = False
-    interval_ms: int = Field(default=1000, gt=0)
+    type: str | None = Field(default=None, description="Name of the source. Defaults to the table name.")
+    enable: bool = Field(default=False, description="Collect from this source.")
+    interval_ms: int = Field(default=1000, gt=0, description="Time between two samples, in milliseconds.")
     counters: list[str] = Field(
         default_factory=list,
         description="Counters to collect, named as the source names them. Each source validates its own names.",

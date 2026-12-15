@@ -225,7 +225,10 @@ class TestScenarioModel(BaseModel):
     pre_test: Optional[str] = None
     post_test: Optional[str] = None
     reports: dict[str, ReportConfig] = Field(default_factory=dict)
-    telemetry: dict[str, SerializeAsAny[TelemetryConfig]] = Field(default_factory=dict)
+    telemetry: dict[str, SerializeAsAny[TelemetryConfig]] = Field(
+        default_factory=dict,
+        description="Telemetry sources for this scenario. A table replaces the system's table of the same name.",
+    )
 
     @field_validator("sol", mode="before")
     @classmethod

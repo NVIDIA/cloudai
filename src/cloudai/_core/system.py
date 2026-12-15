@@ -46,7 +46,10 @@ class System(ABC, BaseModel):
     monitor_interval: float = 1.0
     sol: cloudai.metrics.MetricSOLConfig = Field(default_factory=dict)
     reports: dict[str, ReportConfig] | None = None
-    telemetry: dict[str, SerializeAsAny[TelemetryConfig]] = Field(default_factory=dict)
+    telemetry: dict[str, SerializeAsAny[TelemetryConfig]] = Field(
+        default_factory=dict,
+        description="Telemetry sources to collect from, one `[telemetry.<name>]` table per source.",
+    )
 
     @field_validator("reports", mode="before")
     @classmethod
