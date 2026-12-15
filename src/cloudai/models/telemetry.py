@@ -22,6 +22,9 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from typing_extensions import Self
 
+# Not from cloudai.core: that module imports System, which imports this one.
+from cloudai._core.registry import Registry
+
 # A table name becomes a directory name, a part of shell commands and a part of metric names.
 TABLE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
@@ -34,8 +37,10 @@ class TelemetryConfig(BaseModel):
     type: str | None = None
     enable: bool = False
     interval_ms: int = Field(default=1000, gt=0)
-    counters: list[str] = Field(default_factory=list)
-    """Counters to collect, named as the source names them. Each source validates its own names."""
+    counters: list[str] = Field(
+        default_factory=list,
+        description="Counters to collect, named as the source names them. Each source validates its own names.",
+    )
 
     @model_validator(mode="after")
     def check_enabled_source_has_counters(self) -> Self:
@@ -50,8 +55,6 @@ def parse_telemetry_spec(value: dict[str, Any] | None) -> dict[str, TelemetryCon
 
     The source is selected by the ``type`` field and defaults to the table name.
     """
-    from cloudai.core import Registry
-
     if value is None:
         return {}
     if not isinstance(value, dict):
