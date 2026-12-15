@@ -165,7 +165,12 @@ steps:
       mkdir -p ${WORKSPACE}/blackduck
       cp -r /blackduck/log ${WORKSPACE}/blackduck/
 
-      # report
+      # report: the token baked into the image no longer works, so write the
+      # job's own (xtrace off: the token stays out of the log)
+      { set +x; } 2>/dev/null
+      printf '{"baseurl": "https://blackduck.mellanox.com", "api_token": "%s", "insecure": true, "debug": false}\n' \
+        "${BLACKDUCK_TOKEN}" > /blackduck_reports/.restconfig.json
+      set -x
       cd /blackduck_reports
       venv/bin/python ./entrypoint.py -o /blackduck/ -r "version,scans,components,vulnerabilities,source" -u -p CloudAI -v "${bd_project_version}"
 
