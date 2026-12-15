@@ -194,6 +194,9 @@ navigation:
   - page: Add a reporter
     path: ../doc/extend/reporter.mdx
     slug: extend/reporter
+  - page: Add a telemetry source
+    path: ../doc/extend/telemetry-source.mdx
+    slug: extend/telemetry-source
   - page: Add an optimization agent
     path: ../doc/extend/agent.mdx
     slug: extend/agent
