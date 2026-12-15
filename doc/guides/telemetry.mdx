@@ -6,36 +6,11 @@ has ended (`prometheus`).
 
 <Note>
 
-Telemetry is collected only on Slurm, for workloads that CloudAI submits itself as one job per case.
-It is not collected with `--single-sbatch`, or for workloads that submit their own Slurm jobs. CloudAI logs a
-warning for every run that has an enabled source and collected nothing.
+Telemetry is collected on Slurm, for workloads that CloudAI submits as one job per case. With
+`--single-sbatch`, and for workloads that submit their own Slurm jobs, nothing is collected and CloudAI logs
+a warning for each case that has an enabled source.
 
 </Note>
-
-<Anchor id="how-telemetry-is-collected" />
-
-## How telemetry is collected
-
-```mermaid
-flowchart LR
-    T["telemetry table<br/>system or scenario TOML"]
-    J["Slurm job script<br/>workload"]
-    S["Monitoring store"]
-    D["case directory<br/>telemetry/"]
-    T -->|"enabled sources"| J
-    J -->|"window.toml: workload start and end"| D
-    J -->|"live source: samples from every node"| D
-    S -->|"post-mortem source: query for the window and nodes"| D
-```
-
-1. CloudAI reads the enabled `[telemetry.<name>]` tables of the system and the test scenario.
-2. The job script records when the workload command starts and ends in `window.toml`.
-3. A live source (`nvidia_smi`) samples on every job node from before the workload until the job ends.
-4. A post-mortem source (`prometheus`) is queried when the job has completed, for the recorded window
-   and the job's nodes.
-5. Each source keeps its raw output in its own directory under `telemetry/` in the case directory.
-
-To collect from a source that is not built in, see [Add a telemetry source](/extend/telemetry-source).
 
 <Anchor id="enable-a-telemetry-source" />
 
@@ -49,6 +24,9 @@ enable = true
 interval_ms = 1000
 counters = ["power.draw", "utilization.gpu", "memory.used"]
 ```
+
+After the run, each case directory holds one `telemetry/nvidia_smi/node-<hostname>.csv` per job node.
+See [Find the raw samples](#find-the-raw-samples).
 
 - `counters` lists the counters to collect, named as the source names them. An enabled source needs at least one.
   For `nvidia_smi` they are `nvidia-smi --query-gpu` field names. Run `nvidia-smi --help-query-gpu` on a compute node
@@ -72,6 +50,32 @@ To switch a system's source off for one scenario, set only `enable = false`:
 [telemetry.nvidia_smi]
 enable = false
 ```
+
+<Anchor id="how-telemetry-is-collected" />
+
+## How telemetry is collected
+
+```mermaid
+flowchart LR
+    C["cloudai run<br/>telemetry tables"]
+    J["Slurm job<br/>workload and samplers"]
+    P["Prometheus server"]
+    D["case directory<br/>telemetry/"]
+    C -->|"sbatch: job script"| J
+    J -->|"window.toml"| D
+    J -->|"nvidia_smi: one CSV per node"| D
+    C -->|"query_range: window and job nodes"| P
+    P -->|"prometheus: one file per counter"| D
+```
+
+1. CloudAI reads the enabled `[telemetry.<name>]` tables of the system and the test scenario.
+2. The job script records when the workload command starts and ends in `window.toml`.
+3. A live source (`nvidia_smi`) samples on every job node from before the workload until the job ends.
+4. A post-mortem source (`prometheus`) is queried when the job has completed, for the recorded window
+   and the job's nodes.
+5. Each source keeps its raw output in its own directory under `telemetry/` in the case directory.
+
+To collect from a source that is not built in, see [Add a telemetry source](/extend/telemetry-source).
 
 <Anchor id="query-a-prometheus-store-after-the-job" />
 
@@ -124,20 +128,16 @@ tx_bps = "rate(node_network_transmit_bytes_total[1m]) * 8"
   ```
 
 - The labels that remain identify the device, for example a GPU or a port.
-- `settle_s` is how long after the workload the store needs to hold all of its samples. CloudAI waits for the
-  remainder of that time before it queries. It defaults to `0`. Set it to at least the scrape interval of
-  the store plus any remote-write delay: a range query fills a step that is not ingested yet with the
-  previous value, so the end of the window would hold stale points that cannot be told from real ones.
-- `interval_ms` below the scrape interval of the store adds no information. The store repeats the last
-  scraped value at every step, and the repeats only cost memory and disk space.
-- `timeout_s` is how long all queries of one job may take together and defaults to `60`. CloudAI does not
-  track other jobs while it waits and queries, so counters that are not fetched in that time are recorded
-  as failed.
-- `max_samples_per_query` is the most points per series asked for in one request and defaults to `10000`.
-  Longer windows are split into several requests. CloudAI holds one response in memory at a time, so lower
-  this value when an interval of a few milliseconds makes responses large.
-- `compress` keeps the responses gzip-compressed and defaults to `true`. Set it to `false` to get plain
-  `<counter>.jsonl` files. Read a compressed file with `zcat` or `gzip -dc`.
+
+Tune the collection with these options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `interval_ms` | `1000` | Step of the range query. Below the scrape interval of the store, the store only repeats the last scraped value. |
+| `settle_s` | `0` | Seconds after the workload until the store holds all of its samples. CloudAI waits for the remainder before it queries. Set it to at least the scrape interval plus any remote-write delay; otherwise the end of the window holds repeats of the last ingested value. |
+| `timeout_s` | `60` | Seconds that all queries of one job may take together. Counters not fetched in that time are recorded as failed. CloudAI does not track other jobs while it waits and queries. |
+| `max_samples_per_query` | `10000` | Most points per series in one request. Longer windows are split into several requests. Lower it when an interval of a few milliseconds makes responses large. |
+| `compress` | `true` | Keep the responses gzip-compressed. `false` writes plain `<counter>.jsonl` files. |
 
 A failed query is recorded in `errors.txt` in the source's directory and never fails the job. That includes a
 query that returns no series for the nodes of the job, for example because the label holds fully qualified
@@ -168,11 +168,19 @@ A `prometheus` source named `cluster_prom` adds:
     errors.txt                # only if a query failed
 ```
 
-The CSV files are written by `nvidia-smi` and are not converted. `window.toml` records when the workload
-command started and ended, and the number of nodes it ran on; a `prometheus` source queries exactly that
-window. Pre-test and post-test hooks run outside the window, but the samplers run from before the pre-test
-hook until after the post-test hook, so the CSV files cover them too. The samplers are stopped when the job
-script ends, so Slurm accounting shows their steps as cancelled and `srun.err` records the cancellation.
-The job's exit code is the workload's.
+The CSV files are written by `nvidia-smi` and are not converted:
+
+```text
+timestamp, index, uuid, power.draw [W], utilization.gpu [%], memory.used [MiB]
+2026/12/08 19:46:17.426, 0, GPU-00000000-0000-0000-0000-000000000000, 226.43 W, 0 %, 0 MiB
+2026/12/08 19:46:17.427, 1, GPU-00000000-0000-0000-0000-000000000001, 194.82 W, 97 %, 1024 MiB
+```
+
+- `window.toml` records when the workload command started and ended, and the number of nodes it ran on.
+  A `prometheus` source queries exactly that window.
+- Pre-test and post-test hooks run outside the window. The samplers run from before the pre-test hook until
+  after the post-test hook, so the CSV files cover the hooks too.
+- The samplers are stopped when the job script ends. Slurm accounting shows their steps as cancelled and
+  `srun.err` records the cancellation. The job's exit code is the workload's.
 
 Telemetry is part of the case directory, so the [S3 upload report](/reporting) uploads it with the other results.
