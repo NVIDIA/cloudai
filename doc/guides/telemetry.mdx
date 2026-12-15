@@ -12,6 +12,31 @@ warning for every run that has an enabled source and collected nothing.
 
 </Note>
 
+<Anchor id="how-telemetry-is-collected" />
+
+## How telemetry is collected
+
+```mermaid
+flowchart LR
+    T["telemetry table<br/>system or scenario TOML"]
+    J["Slurm job script<br/>workload"]
+    S["Monitoring store"]
+    D["case directory<br/>telemetry/"]
+    T -->|"enabled sources"| J
+    J -->|"window.toml: workload start and end"| D
+    J -->|"live source: samples from every node"| D
+    S -->|"post-mortem source: query for the window and nodes"| D
+```
+
+1. CloudAI reads the enabled `[telemetry.<name>]` tables of the system and the test scenario.
+2. The job script records when the workload command starts and ends in `window.toml`.
+3. A live source (`nvidia_smi`) samples on every job node from before the workload until the job ends.
+4. A post-mortem source (`prometheus`) is queried when the job has completed, for the recorded window
+   and the job's nodes.
+5. Each source keeps its raw output in its own directory under `telemetry/` in the case directory.
+
+To collect from a source that is not built in, see [Add a telemetry source](/extend/telemetry-source).
+
 <Anchor id="enable-a-telemetry-source" />
 
 ## Enable a telemetry source

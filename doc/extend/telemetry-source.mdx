@@ -1,0 +1,95 @@
+<Anchor id="add-a-telemetry-source" />
+
+Collect counters that the built-in `nvidia_smi` and `prometheus` sources do not cover.
+[Collect telemetry](/guides/telemetry) describes how a source is configured and where its output goes.
+
+Choose how the source gets its data:
+
+| Kind | Override | When CloudAI calls it |
+| --- | --- | --- |
+| Live: a command samples on every job node | `node_command()` | When it writes the job script. The command runs on each node until the job ends. |
+| Post-mortem: a store is queried | `collect_after_job(nodes, start, end)` | When the job has completed, with the job's nodes and the workload window. |
+
+Both kinds implement `samples(counter)`, which parses the raw output back into values.
+
+<Anchor id="implement-a-live-source" />
+
+## Implement a live source
+
+This source samples a CPU temperature from sysfs on every node:
+
+```python
+from datetime import datetime
+
+from cloudai.core import TelemetryConfig, TelemetrySample, TelemetrySource
+
+
+class CpuTempConfig(TelemetryConfig):
+    zone: int = 0
+
+
+class CpuTempSource(TelemetrySource):
+    def node_command(self) -> str:
+        config: CpuTempConfig = self.config
+        path = f"/sys/class/thermal/thermal_zone{config.zone}/temp"
+        loop = f'while :; do echo "$(date +%FT%T.%3N),$(cat {path})"; sleep {config.interval_ms / 1000}; done'
+        return f"bash -c '{loop}'"
+
+    def samples(self, counter: str) -> list[TelemetrySample]:
+        samples = []
+        for path in sorted(self.output_dir.glob("node-*.csv")):
+            node = path.stem.removeprefix("node-")
+            for line in path.read_text().splitlines():
+                timestamp, millidegrees = line.split(",")
+                samples.append(TelemetrySample(datetime.fromisoformat(timestamp), node, "", float(millidegrees) / 1000))
+        return samples
+```
+
+- `node_command()` returns a command that prints raw samples to stdout until it is stopped. CloudAI runs it on
+  every node of the job and writes each node's output to `self.output_dir / "node-<hostname>.csv"`.
+- `samples(counter)` returns one `TelemetrySample` per value: its time in the cluster's local time without a
+  time zone, the node, a device name such as a GPU index (empty if the node has one device), and the value.
+  Return an empty list when there is no output. Raise `ValueError` when the output is known to be incomplete.
+- `TelemetryConfig` provides `enable`, `interval_ms` and `counters`. Subclass it for the source's own fields
+  and validate counter names there.
+
+<Anchor id="implement-a-post-mortem-source" />
+
+## Implement a post-mortem source
+
+Leave `node_command()` as it is and override `collect_after_job`:
+
+```python
+class StoreSource(TelemetrySource):
+    def collect_after_job(self, nodes: list[str], start: datetime, end: datetime) -> None:
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        for counter in self.config.counters:
+            response = query_store(counter, nodes, start, end)  # your client
+            (self.output_dir / f"{counter}.json").write_text(response)
+```
+
+- `start` and `end` are the workload window with a time zone. `nodes` are the names Slurm reports for the job.
+- Keep the store's response as it is returned, so the raw data can be read again later.
+- An exception is logged as a warning and does not fail the job. CloudAI waits for this method before it
+  handles other jobs, so bound the time it can take.
+
+<Anchor id="register-the-source" />
+
+## Register the source
+
+```python
+from cloudai.core import Registry
+
+Registry().add_telemetry_source("cpu_temp", CpuTempSource, CpuTempConfig)
+```
+
+For CLI use, add the import and the registration call inside `register_all()` in
+`src/cloudai/registration.py`. For Python API use, register in the same process before parsing the system.
+The name is the `type` of a `[telemetry.<name>]` table, and the default table name:
+
+```toml
+[telemetry.cpu_temp]
+enable = true
+counters = ["temp"]
+zone = 2
+```
