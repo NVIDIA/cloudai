@@ -65,9 +65,11 @@ runs_on_dockers:
     # of trufflehog, whose worker pool grows with the node's CPU count.
     # 512Mi got trufflehog OOM-killed. HPCINFRA-5232.
     limits: '{memory: 1Gi, cpu: 3000m}'
-  - url: 'il.artifactory.nvidia.com/sw-nbu-swx-hpcx-docker-local/tools/x86_64/blackduck:0.3'
+  # DevOps' Black Duck image (Java + report tool, no baked token); the
+  # step adds the rest it needs.
+  - url: 'il.artifactory.nvidia.com/sw-nbu-cd-docker-local/toolbox/blackduck_reports:0.0.45'
     name: 'blackduck_scan'
-    tag: '0.3'
+    tag: '0.0.45'
     arch: 'x86_64'
     requests: '{memory: 1Gi, cpu: 250m}'
     limits: '{memory: 4Gi, cpu: 2000m}'
@@ -98,7 +100,7 @@ runs_on_dockers:
     limits: '{memory: 1Gi, cpu: 1000m}'
 
 credentials:
-  - {credentialsId: 'cloudai-blackduck-token', usernameVariable: 'BD_USER', passwordVariable: 'BLACKDUCK_TOKEN'}
+  - {credentialsId: 'cloudai-blackduck-token', usernameVariable: 'BD_USER', passwordVariable: 'BLACKDUCK_API_TOKEN'}
 
 
 steps:
@@ -144,37 +146,39 @@ steps:
         bd_project_version="${CLOUDAI_VERSION:-${sha1:-main}}"
       fi
 
-      export BLACKDUCK_TOKEN=$BLACKDUCK_TOKEN
-      export SPRING_APPLICATION_JSON='{"blackduck.url":"https://blackduck.mellanox.com/","blackduck.api.token":"'$BLACKDUCK_TOKEN'"}'
+      export BLACKDUCK_URL=https://blackduck.mellanox.com
+      export SPRING_APPLICATION_JSON='{"blackduck.url":"'$BLACKDUCK_URL'/","blackduck.api.token":"'$BLACKDUCK_API_TOKEN'"}'
       export PROJECT_NAME=CloudAI
       export PROJECT_VERSION="${bd_project_version}"
       export PROJECT_SRC_PATH=${WORKSPACE}
 
-      cd ${WORKSPACE}
-      source /blackduck_reports/venv/bin/activate
-      /blackduck_reports/venv/bin/python -m pip install --no-cache-dir '.[dev]'
+      # ssh and curl for the Detect wrapper, uv for Detect's UV detector
+      apk add --no-cache openssh-client curl
+      python3 -m pip install --no-cache-dir uv toml
+      # Detect's signature scanner downloads a glibc JRE that cannot run on
+      # this musl image, so point it at the image's own Java.
+      export BDS_JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")"
 
+      # The Detect wrapper, cloned as swx-jenkins (its home holds the gerrit
+      # key) against gerrit's pinned host key
+      id swx-jenkins >/dev/null 2>&1 || adduser -D -H -u 6213 -h /var/home/swx-jenkins swx-jenkins
+      echo '[git-nbu.nvidia.com]:12023 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOh19aip7QiHdiym0pcsDB36PmDXRK3MYUDY93JJOEKP' > /tmp/gerrit_known_hosts
+      su swx-jenkins -c "GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/tmp/gerrit_known_hosts' git clone -b master --single-branch --depth=1 ssh://git-nbu.nvidia.com:12023/DevOps/Tools/blackduck /tmp/blackduck"
+
+      cd ${WORKSPACE}
       # mark the project as managed so Blackduck correctly recognizes it
-      python -c 'import sys, toml; data=toml.load(open(sys.argv[1])); data.setdefault("tool",{}).setdefault("uv",{}); data["tool"]["uv"]["managed"]=True; toml.dump(data,open(sys.argv[1],"w"))' pyproject.toml
+      python3 -c 'import sys, toml; data=toml.load(open(sys.argv[1])); data.setdefault("tool",{}).setdefault("uv",{}); data["tool"]["uv"]["managed"]=True; toml.dump(data,open(sys.argv[1],"w"))' pyproject.toml
 
       # scan
-      cd /blackduck
+      cd /tmp/blackduck
       ./run_bd_scan.sh
 
       # prepare artifacts
       mkdir -p ${WORKSPACE}/blackduck
-      cp -r /blackduck/log ${WORKSPACE}/blackduck/
+      cp -r /tmp/blackduck/log ${WORKSPACE}/blackduck/
 
-      # report: the token baked into the image no longer works, so write the
-      # job's own (xtrace off: the token stays out of the log)
-      { set +x; } 2>/dev/null
-      printf '{"baseurl": "https://blackduck.mellanox.com", "api_token": "%s", "insecure": true, "debug": false}\n' \
-        "${BLACKDUCK_TOKEN}" > /blackduck_reports/.restconfig.json
-      set -x
-      cd /blackduck_reports
-      venv/bin/python ./entrypoint.py -o /blackduck/ -r "version,scans,components,vulnerabilities,source" -u -p CloudAI -v "${bd_project_version}"
-
-      cp -r /blackduck_reports/output ${WORKSPACE}/blackduck/
+      # report (server and token come from BLACKDUCK_URL and BLACKDUCK_API_TOKEN)
+      /opt/nvidia/entrypoint.py -r "version,scans,components,vulnerabilities,source" -u -p CloudAI -v "${bd_project_version}" --output-dir ${WORKSPACE}/blackduck/output
 
     archiveArtifacts: 'blackduck/**'
 
