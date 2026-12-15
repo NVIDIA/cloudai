@@ -19,6 +19,8 @@ import datetime
 import pathlib
 import signal
 import tarfile
+from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 import pytest
 import toml
@@ -201,6 +203,117 @@ def test_run_experiment(
             archived = cloudai.models.output.Experiment.model_validate_json(archived_file.read())
         assert archived == local == experiment
         assert archived.finish is not None
+
+
+@pytest.mark.parametrize("cancel_during_installation", [False, True])
+def test_cancel_from_another_thread_around_installation(
+    system_config: pathlib.Path,
+    scenario_config: pathlib.Path,
+    cancel_during_installation: bool,
+) -> None:
+    callbacks: list[collections.abc.Callable[[], None]] = []
+
+    def request_cancellation() -> None:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(callbacks[0]) for _ in range(2)]
+            for future in futures:
+                future.result(timeout=5)
+
+    def on_start(experiment, cancel) -> None:
+        callbacks.append(cancel)
+        if not cancel_during_installation:
+            request_cancellation()
+
+    with (
+        mock.patch(
+            "cloudai.handlers._ensure_installation", side_effect=lambda *_, **__: request_cancellation()
+        ) as install,
+        mock.patch.object(StandaloneRunner, "_submit_test") as submit,
+    ):
+        experiment = cloudai.api.run_experiment(scenario_config, system_config, on_start=on_start)
+
+    assert install.call_count == int(cancel_during_installation)
+    submit.assert_not_called()
+    assert experiment.status == "cancelled"
+    assert experiment.tests[0].runs == []
+    experiment_file = pathlib.Path(experiment.path) / "experiment.json"
+    saved = experiment_file.read_bytes()
+    with mock.patch.object(cloudai.core.BaseRunner, "shutdown") as shutdown:
+        request_cancellation()
+    shutdown.assert_not_called()
+    assert experiment_file.read_bytes() == saved
+
+
+@pytest.mark.parametrize("installation_fails", [False, True])
+@pytest.mark.usefixtures("mock_standalone_execution")
+def test_saved_cancel_is_inactive_after_execution_ends(
+    system_config: pathlib.Path,
+    scenario_config: pathlib.Path,
+    installation_fails: bool,
+) -> None:
+    callbacks: list[collections.abc.Callable[[], None]] = []
+
+    def on_start(experiment, cancel) -> None:
+        callbacks.append(cancel)
+
+    with mock.patch(
+        "cloudai.handlers._ensure_installation",
+        side_effect=RuntimeError("install failed") if installation_fails else None,
+    ):
+        if installation_fails:
+            with pytest.raises(RuntimeError, match="install failed"):
+                cloudai.api.run_experiment(scenario_config, system_config, on_start=on_start)
+        else:
+            assert cloudai.api.run_experiment(scenario_config, system_config, on_start=on_start).status == "completed"
+
+    with mock.patch.object(cloudai.core.BaseRunner, "shutdown") as shutdown:
+        callbacks[0]()
+    shutdown.assert_not_called()
+
+
+@pytest.mark.usefixtures("mock_standalone_execution")
+def test_cancellation_reaps_jobs_without_starting_dependencies_or_iterations(
+    system_config: pathlib.Path,
+    scenario_config: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    scenario = toml.loads(scenario_config.read_text())
+    first = scenario["Tests"][0]
+    first["iterations"] = 2
+    scenario["Tests"].extend(
+        {**first, "id": dependency, "dependencies": [{"type": dependency, "id": "sleep"}]}
+        for dependency in ("start_post_init", "start_post_comp")
+    )
+    scenario_config.write_text(toml.dumps(scenario))
+    callbacks: list[collections.abc.Callable[[], None]] = []
+
+    def on_start(experiment, cancel) -> None:
+        callbacks.append(cancel)
+
+    def cancel_while_polling(*_) -> bool:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(callbacks[0]).result(timeout=5)
+        return True
+
+    monkeypatch.setattr(StandaloneSystem, "is_job_completed", cancel_while_polling)
+    monkeypatch.setattr(SleepTestDefinition, "was_run_successful", lambda *_: cloudai.core.JobStatusResult(False))
+    with (
+        mock.patch.object(StandaloneSystem, "kill") as kill,
+        mock.patch.object(
+            StandaloneRunner, "_submit_test", side_effect=StandaloneRunner._submit_test, autospec=True
+        ) as submit,
+        caplog.at_level("INFO"),
+    ):
+        experiment = cloudai.api.run_experiment(scenario_config, system_config, on_start=on_start)
+
+    assert submit.call_count == 1
+    kill.assert_called_once()
+    assert experiment.status == "cancelled"
+    assert experiment.tests[0].runs[0].status == "cancelled"
+    assert all(not test.runs for test in experiment.tests[1:])
+    assert "Job completed: sleep" not in caplog.text
+    assert "CANCELLED" in caplog.text
 
 
 def test_run_experiment_rejects_single_sbatch_for_standalone(

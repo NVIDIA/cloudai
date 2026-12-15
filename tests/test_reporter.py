@@ -29,8 +29,9 @@ import pytest
 import toml
 
 import cloudai.configurator.trajectory as trajectory_module
+import cloudai.models.output
 from cloudai import TestRun, TestScenario
-from cloudai.core import CommandGenStrategy, GitRepo, Registry, Reporter, System
+from cloudai.core import CommandGenStrategy, GitRepo, JobStatusResult, Registry, Reporter, System
 from cloudai.handlers import generate_reports
 from cloudai.models.scenario import ReportConfig, TestRunDetails
 from cloudai.report_generator.dse_report import build_dse_summaries
@@ -493,6 +494,51 @@ def test_scenario_report_shows_pass_fail_status(
     report_html = (slurm_system.output_path / "test-scenario.html").read_text()
     assert "FAILED" in report_html
     assert "command failed" in report_html
+
+
+@pytest.mark.parametrize("workload_successful", [False, True])
+def test_scenario_report_preserves_cancellation(
+    slurm_system: SlurmSystem,
+    benchmark_tr: TestRun,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    workload_successful: bool,
+) -> None:
+    monkeypatch.setattr(type(benchmark_tr.test), "was_run_successful", lambda *_: JobStatusResult(workload_successful))
+    experiment = cloudai.models.output.Experiment(
+        id="experiment",
+        name="scenario",
+        system_name="system",
+        status="cancelled",
+        path=str(slurm_system.output_path),
+        tests=[
+            cloudai.models.output.Test(
+                id=benchmark_tr.name,
+                name=benchmark_tr.name,
+                path=str(benchmark_tr.output_path),
+                runs=[
+                    cloudai.models.output.Run(
+                        path=str((slurm_system.output_path / benchmark_tr.name / "0").absolute()),
+                        jobid="123",
+                        status="cancelled",
+                    )
+                ],
+            )
+        ],
+    )
+    (slurm_system.output_path / "experiment.json").write_text(experiment.model_dump_json())
+    reporter = StatusReporter(
+        slurm_system,
+        TestScenario(name="scenario", test_runs=[benchmark_tr]),
+        slurm_system.output_path,
+        ReportConfig(),
+    )
+    with caplog.at_level("INFO"):
+        reporter.generate()
+
+    assert "CANCELLED" in (slurm_system.output_path / "scenario.html").read_text()
+    assert caplog.text.count("CANCELLED") == 1
+    assert caplog.text.count("PASSED" if workload_successful else "FAILED") == 2
 
 
 def test_scenario_report_escapes_error_message(

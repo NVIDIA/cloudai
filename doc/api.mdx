@@ -48,6 +48,23 @@ CloudAI also writes `experiment.json`; write failures are logged, so the file ma
 | `hook_dir` | Select a custom hook directory. |
 | `on_start` | Connect experiment startup and cancellation to your application. |
 
+### Cancel an experiment
+
+Save the `cancel()` function passed to `on_start` to stop the experiment from your application,
+including from another thread. It requests termination of tracked jobs and prevents remaining
+tests, iterations, and DSE trials from starting. If a job submission is already in progress,
+CloudAI requests termination as soon as the submitted job is tracked.
+
+Cancellation before workload installation skips installation. Installation already in progress
+finishes before execution stops; `cancel()` does not interrupt installation commands.
+`run_experiment()` waits for terminated jobs to be reaped and reports to be generated, then returns
+an experiment with status `cancelled`. A recorded test failure takes precedence and keeps the
+experiment status `failed`. Configuration and setup errors still raise exceptions.
+
+You may call `cancel()` more than once. Calls are serialized and may repeat termination requests;
+scheduler errors propagate to the caller of `cancel()`. The callback becomes a no-op after execution
+ends, including after `run_experiment()` returns or raises, and cannot change saved results then.
+
 <Anchor id="find-saved-experiments" />
 
 ## Find saved experiments

@@ -20,7 +20,9 @@
     <tr>
         <td>{{ item.name }}</td>
         <td>{{ item.description }}</td>
-        {% if item.is_successful is none %}
+        {% if item.cancelled %}
+            <td>CANCELLED</td>
+        {% elif item.is_successful is none %}
             <td>Unknown</td>
         {% elif item.is_successful %}
             <td class="status-passed">PASSED</td>

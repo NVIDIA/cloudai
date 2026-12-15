@@ -18,6 +18,7 @@ import argparse
 import collections.abc
 import copy
 import logging
+import threading
 import traceback
 from contextlib import contextmanager
 from pathlib import Path
@@ -331,16 +332,28 @@ def execute_experiment(
     system = runner.runner.system
     scenario = runner.runner.test_scenario
     successful = False
+    cancellation_lock = threading.RLock()
+    active = True
+
+    def cancel() -> None:
+        with cancellation_lock:
+            if active:
+                runner.runner.shutdown()
+
     try:
         runner.runner.experiment_output.write()
         if on_start is not None:
-            on_start(runner.runner.experiment_output.snapshot(), runner.runner.shutdown)
+            on_start(runner.runner.experiment_output.snapshot(), cancel)
+        if runner.runner.shutting_down:
+            return False
         logging.info(f"System Name: {system.name}")
         logging.info(f"Scheduler: {system.scheduler}")
         logging.info(f"Test Scenario Name: {scenario.name}")
         _ensure_installation(
             system, tests, scenario, mode=runner.runner.mode, enable_cache_without_check=enable_cache_without_check
         )
+        if runner.runner.shutting_down:
+            return False
 
         logging.info(scenario.pretty_print())
         logging.info(f"Scenario results will be stored at: {runner.runner.scenario_root}")
@@ -353,6 +366,8 @@ def execute_experiment(
             logging.error("Mixing DSE and non-DSE jobs is not allowed.")
         return successful
     finally:
+        with cancellation_lock:
+            active = False
         runner.runner.finish_output(successful)
         generate_reports(system, scenario, runner.runner.scenario_root)
 
