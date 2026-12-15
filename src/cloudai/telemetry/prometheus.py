@@ -62,29 +62,38 @@ class PrometheusQuery(BaseModel):
 class PrometheusTelemetryConfig(TelemetryConfig):
     """Configuration of the ``prometheus`` telemetry source."""
 
-    url: str
-    """Base URL of a server that implements the Prometheus HTTP API."""
-    node_label: str
-    """Label that holds the node name of a series."""
-    queries: dict[str, str | PrometheusQuery] = Field(default_factory=dict)
-    """
-    PromQL expressions by counter name. A counter without an entry is queried as a metric of that name.
-
-    ``$nodes`` in an expression is replaced with a regular expression that matches the nodes of the job.
-    """
-    settle_s: float = Field(default=0, ge=0)
-    """
-    How long after the end of the workload the store needs to hold all of its samples.
-
-    A range query fills a step the store has not ingested yet with the previous value, so a value that is
-    too short gives stale points at the end of the window, not missing ones.
-    """
-    max_samples_per_query: int = Field(default=10000, gt=0)
-    """Most points per series asked for in one request; longer windows are split into several requests."""
-    timeout_s: float = Field(default=60, gt=0)
-    """How long all queries of one job may take together, so that a slow store cannot hold up other jobs."""
-    compress: bool = True
-    """Keep the responses gzip-compressed (``<counter>.jsonl.gz``) instead of as plain text (``<counter>.jsonl``)."""
+    url: str = Field(description="Base URL of a server that implements the Prometheus HTTP API.")
+    node_label: str = Field(description="Label that holds the node name of a series.")
+    queries: dict[str, str | PrometheusQuery] = Field(
+        default_factory=dict,
+        description=(
+            "PromQL expressions by counter name. A counter without an entry is queried as a metric of that name. "
+            "`$nodes` in an expression is replaced with a regular expression that matches the nodes of the job."
+        ),
+    )
+    settle_s: float = Field(
+        default=0,
+        ge=0,
+        description=(
+            "How long after the end of the workload the store needs to hold all of its samples. A range query "
+            "fills a step the store has not ingested yet with the previous value, so a value that is too short "
+            "gives stale points at the end of the window, not missing ones."
+        ),
+    )
+    max_samples_per_query: int = Field(
+        default=10000,
+        gt=0,
+        description="Most points per series asked for in one request; longer windows are split into several.",
+    )
+    timeout_s: float = Field(
+        default=60,
+        gt=0,
+        description="How long all queries of one job may take together, so a slow store cannot hold up other jobs.",
+    )
+    compress: bool = Field(
+        default=True,
+        description="Keep the responses gzip-compressed (`<counter>.jsonl.gz`) instead of as plain `<counter>.jsonl`.",
+    )
 
     _check_node_label = field_validator("node_label")(check_label_name)
 
