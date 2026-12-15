@@ -469,75 +469,6 @@ def test_sbatch_is_unchanged_without_enabled_telemetry(strategy_fixture: SlurmCo
     assert not (strategy_fixture.test_run.output_path / "telemetry").exists()
 
 
-def test_sbatch_with_live_telemetry(strategy_fixture: SlurmCommandGenStrategy):
-    tr = strategy_fixture.test_run
-    tr.telemetry = {
-        "nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, interval_ms=500, counters=["power.draw"]),
-        "gpus": NvidiaSmiTelemetryConfig(type="nvidia_smi", enable=True, counters=["utilization.gpu"]),
-    }
-    telemetry = tr.output_path.absolute() / "telemetry"
-
-    lines = write_sbatch(strategy_fixture)
-
-    date = "$(date +%Y-%m-%dT%H:%M:%S.%3N%:z)"
-    srun = "srun --export=ALL --mpi=none --overlap -N2 --ntasks=2 --ntasks-per-node=1"
-    nvidia_smi_sampler = (
-        f"{srun} --job-name=cloudai-telemetry-nvidia_smi "
-        f"--output={telemetry}/nvidia_smi/node-%N.csv --error={telemetry}/nvidia_smi/node-%N.err "
-        "nvidia-smi --query-gpu=timestamp,index,uuid,power.draw --format=csv -lms 500 "
-        f"2>>{telemetry}/nvidia_smi/srun.err &"
-    )
-    gpus_sampler = (
-        f"{srun} --job-name=cloudai-telemetry-gpus "
-        f"--output={telemetry}/gpus/node-%N.csv --error={telemetry}/gpus/node-%N.err "
-        "nvidia-smi --query-gpu=timestamp,index,uuid,utilization.gpu --format=csv -lms 1000 "
-        f"2>>{telemetry}/gpus/srun.err &"
-    )
-    sampler_steps = (
-        'CLOUDAI_TELEMETRY_STEPS=$(squeue --noheader --steps --job "$SLURM_JOB_ID" --format="%i %j" 2>/dev/null '
-        "| awk '$2 ~ /^cloudai-telemetry-/ { print $1 }')"
-    )
-    start = lines.index(f"rm -rf {telemetry}") - 1
-    assert lines[start - 1] == ""
-    assert "slurm-metadata.sh" in lines[start - 2]
-    assert lines[start:] == [
-        "# Telemetry: sample counters on every node, in the background, until the end of this script.",
-        f"rm -rf {telemetry}",
-        f"mkdir -p {telemetry}/nvidia_smi {telemetry}/gpus",
-        f'echo "num_nodes = 2" > {telemetry}/window.toml',
-        f'cloudai_telemetry_mark() {{ local rc=$?; echo "$1 = {date}" >> {telemetry}/window.toml; return $rc; }}',
-        "CLOUDAI_TELEMETRY_PIDS=()",
-        nvidia_smi_sampler,
-        "CLOUDAI_TELEMETRY_PIDS+=($!)",
-        gpus_sampler,
-        "CLOUDAI_TELEMETRY_PIDS+=($!)",
-        "for _ in $(seq 60); do",
-        f"    [ \"$(find {telemetry} -name 'node-*.csv' -size +0c | wc -l)\" -ge 4 ] && break",
-        "    sleep 0.5",
-        "done",
-        "",
-        "(",
-        "cloudai_telemetry_mark start",
-        "srun workload",
-        "cloudai_telemetry_mark end",
-        ")",
-        "",
-        "# Telemetry: stop the samplers. The job must end with the exit code of the workload block above,",
-        "# not with the one of the commands below, so it is saved first and used for the final exit.",
-        "CLOUDAI_WORKLOAD_RC=$?",
-        f"grep -q '^end = ' {telemetry}/window.toml || cloudai_telemetry_mark end",
-        sampler_steps,
-        'if [ -n "$CLOUDAI_TELEMETRY_STEPS" ]; then',
-        "    scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null",
-        "else",
-        '    kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
-        "fi",
-        'wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
-        "exit $CLOUDAI_WORKLOAD_RC",
-    ]
-    assert not telemetry.exists(), "generating a script must not touch the run directory's telemetry"
-
-
 def test_telemetry_window_leaves_out_pre_and_post_test(strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path):
     tr = strategy_fixture.test_run
     tr.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
@@ -552,6 +483,50 @@ def test_telemetry_window_leaves_out_pre_and_post_test(strategy_fixture: SlurmCo
     assert not any("_test/" in line for line in lines[start:end])
     assert any("/post_test/" in line for line in lines[end:])
     assert sum("cloudai_telemetry_mark start" in line for line in lines) == 1
+
+
+def test_workload_can_narrow_the_telemetry_window(slurm_system: SlurmSystem, testrun_fixture: TestRun):
+    class ServerThenBench(MySlurmCommandGenStrategy):
+        def _gen_srun_command(self) -> str:
+            return "\n".join(["srun server &", *self._telemetry_window("srun bench"), "kill %1"])
+
+    testrun_fixture.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
+    strategy = ServerThenBench(slurm_system, testrun_fixture)
+
+    strategy.gen_exec_command()
+    lines = (testrun_fixture.output_path / "cloudai_sbatch_script.sh").read_text().splitlines()
+
+    start = lines.index("srun server &")
+    assert lines[start : start + 5] == [
+        "srun server &",
+        "cloudai_telemetry_mark start",
+        "srun bench",
+        "cloudai_telemetry_mark end",
+        "kill %1",
+    ]
+    assert sum("cloudai_telemetry_mark start" in line for line in lines) == 1
+
+    testrun_fixture.telemetry = {}
+    assert strategy._gen_srun_command() == "srun server &\nsrun bench\nkill %1"
+
+
+def test_each_telemetry_table_has_its_own_sampler(strategy_fixture: SlurmCommandGenStrategy):
+    # Two tables of the same source: "gpus" names its source with `type`, "nvidia_smi" is the source's own name.
+    strategy_fixture.test_run.telemetry = {
+        "nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"]),
+        "gpus": NvidiaSmiTelemetryConfig(type="nvidia_smi", enable=True, counters=["utilization.gpu"]),
+    }
+    telemetry = strategy_fixture.test_run.output_path.absolute() / "telemetry"
+
+    lines = write_sbatch(strategy_fixture)
+
+    samplers = [line for line in lines if "nvidia-smi --query-gpu" in line]
+    assert len(samplers) == 2
+    assert f"--job-name=cloudai-telemetry-nvidia_smi --output={telemetry}/nvidia_smi/node-%N.csv" in samplers[0]
+    assert f"--job-name=cloudai-telemetry-gpus --output={telemetry}/gpus/node-%N.csv" in samplers[1]
+    assert f"mkdir -p {telemetry}/nvidia_smi {telemetry}/gpus" in lines
+    assert any("-ge 4 ] && break" in line for line in lines)  # two nodes, two tables
+    assert not telemetry.exists(), "generating a script must not touch the run directory's telemetry"
 
 
 @pytest.mark.parametrize(

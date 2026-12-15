@@ -394,8 +394,12 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         The script writes these times to a file instead of CloudAI reading them from Slurm accounting because
         accounting times of the job include the hooks and the sampler start-up, accounting times of steps are whole
         seconds and a workload may be several steps, and the file keeps the results directory self-contained.
+
+        By default the window is the whole workload command. A workload that wants a narrower one, for example
+        only its benchmark and not the start of its servers, passes that part of its command through this
+        method when it builds the command; a command that already holds a window is returned as it is.
         """
-        if not self._live_telemetry_sources():
+        if not self._live_telemetry_sources() or f"{self.TELEMETRY_MARK} start" in workload_command:
             return [workload_command]
         return [f"{self.TELEMETRY_MARK} start", workload_command, f"{self.TELEMETRY_MARK} end"]
 
@@ -521,10 +525,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         telemetry_sources = self._live_telemetry_sources()
         if telemetry_sources:
             batch_script_content.extend([self._telemetry_start_cmd(telemetry_sources), ""])
-
-        if telemetry_sources:
-            if f"{self.TELEMETRY_MARK} start" not in srun_command:
-                srun_command = "\n".join(self._telemetry_window(srun_command))
+            srun_command = "\n".join(self._telemetry_window(srun_command))
             # A subshell, so that an "exit" in the workload block still reaches the commands that stop the samplers.
             batch_script_content.extend(["(", srun_command, ")", "", self._telemetry_stop_cmd()])
         else:
