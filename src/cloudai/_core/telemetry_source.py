@@ -74,4 +74,9 @@ class TelemetrySource(ABC):
 
     @abstractmethod
     def samples(self, counter: str) -> list[TelemetrySample]:
-        """Return all samples of a counter found in the raw output, or an empty list if there are none."""
+        """
+        Return all samples of a counter found in the raw output, or an empty list if there are none.
+
+        Raises:
+            ValueError: if a source can tell that the raw output is incomplete.
+        """

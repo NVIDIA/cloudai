@@ -100,14 +100,23 @@ tx_bps = "rate(node_network_transmit_bytes_total[1m]) * 8"
 
 - The labels that remain identify the device, for example a GPU or a port.
 - `settle_s` is how long after the workload the store needs to hold all of its samples. CloudAI waits for the
-  remainder of that time before it queries. It defaults to `0`.
+  remainder of that time before it queries. It defaults to `0`. Set it to at least the scrape interval of
+  the store plus any remote-write delay: a range query fills a step that is not ingested yet with the
+  previous value, so the end of the window would hold stale points that cannot be told from real ones.
+- `interval_ms` below the scrape interval of the store adds no information. The store repeats the last
+  scraped value at every step, and the repeats only cost memory and disk space.
+- `timeout_s` is how long all queries of one job may take together and defaults to `60`. CloudAI does not
+  track other jobs while it waits and queries, so counters that are not fetched in that time are recorded
+  as failed.
 - `max_samples_per_query` is the most points per series asked for in one request and defaults to `10000`.
   Longer windows are split into several requests. CloudAI holds one response in memory at a time, so lower
   this value when an interval of a few milliseconds makes responses large.
 - `compress` keeps the responses gzip-compressed and defaults to `true`. Set it to `false` to get plain
   `<counter>.jsonl` files. Read a compressed file with `zcat` or `gzip -dc`.
 
-A failed query is recorded in `errors.txt` in the source's directory and never fails the job.
+A failed query is recorded in `errors.txt` in the source's directory and never fails the job. That includes a
+query that returns no series for the nodes of the job, for example because the label holds fully qualified
+names or the expression aggregates the node label away; the error lists the label values that were returned.
 
 <Anchor id="find-the-raw-samples" />
 
