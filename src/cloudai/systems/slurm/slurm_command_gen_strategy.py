@@ -462,6 +462,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
             'squeue --noheader --steps --job "$SLURM_JOB_ID" --format="%i %j" 2>/dev/null '
             f"| awk '$2 ~ /^{self.TELEMETRY_STEP_PREFIX}/ {{ print $1 }}'"
         )
+        cancel_steps = "scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null"
         return "\n".join(
             [
                 "# Telemetry: stop the samplers. The job must end with the exit code of the workload block above,",
@@ -469,12 +470,10 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
                 "CLOUDAI_WORKLOAD_RC=$?",
                 # The workload writes "end" itself; it is missing if the block exited before reaching that line.
                 f"grep -q '^end = ' {window_path} || {self.TELEMETRY_MARK} end",
-                # The samplers never end on their own. Ask Slurm to end their steps; if the steps cannot be listed,
-                # signal the sruns instead, which makes each srun end its step.
+                # The samplers never end on their own. Ask Slurm to end their steps; if the steps cannot be listed
+                # or cancelled, signal the sruns instead, which makes each srun end its step.
                 f"CLOUDAI_TELEMETRY_STEPS=$({sampler_steps})",
-                'if [ -n "$CLOUDAI_TELEMETRY_STEPS" ]; then',
-                "    scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null",
-                "else",
+                f'if [ -z "$CLOUDAI_TELEMETRY_STEPS" ] || ! {cancel_steps}; then',
                 '    kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
                 "fi",
                 # The sruns return once their steps are gone, which is when the sample files are complete.

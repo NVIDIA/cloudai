@@ -39,9 +39,7 @@ cloudai_telemetry_mark end
 CLOUDAI_WORKLOAD_RC=$?
 grep -q '^end = ' __OUTPUT_DIR__/output/telemetry/window.toml || cloudai_telemetry_mark end
 CLOUDAI_TELEMETRY_STEPS=$(squeue --noheader --steps --job "$SLURM_JOB_ID" --format="%i %j" 2>/dev/null | awk '$2 ~ /^cloudai-telemetry-/ { print $1 }')
-if [ -n "$CLOUDAI_TELEMETRY_STEPS" ]; then
-    scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null
-else
+if [ -z "$CLOUDAI_TELEMETRY_STEPS" ] || ! scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null; then
     kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null
 fi
 wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null

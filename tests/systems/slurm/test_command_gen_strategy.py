@@ -530,24 +530,37 @@ def test_each_telemetry_table_has_its_own_sampler(strategy_fixture: SlurmCommand
 
 
 @pytest.mark.parametrize(
-    "workload,exit_code,steps_listed",
-    [("srun workload", 0, True), ("(exit 5)", 5, True), ("srun workload\nexit 3", 3, True), ("(exit 5)", 5, False)],
-    ids=["success", "failure", "exit in the workload block", "steps cannot be listed"],
+    "workload,exit_code,steps_listed,scancel_works",
+    [
+        ("srun workload", 0, True, True),
+        ("(exit 5)", 5, True, True),
+        ("srun workload\nexit 3", 3, True, True),
+        ("(exit 5)", 5, False, True),
+        ("(exit 5)", 5, True, False),
+    ],
+    ids=["success", "failure", "exit in the workload block", "steps cannot be listed", "scancel fails"],
 )
 def test_generated_script_closes_the_window_and_keeps_the_exit_code(
-    strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path, workload: str, exit_code: int, steps_listed: bool
+    strategy_fixture: SlurmCommandGenStrategy,
+    tmp_path: Path,
+    workload: str,
+    exit_code: int,
+    steps_listed: bool,
+    scancel_works: bool,
 ):
     tr = strategy_fixture.test_run
     tr.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
     strategy_fixture._write_sbatch_script(workload)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    # Stands in for srun: writes a first sample for both nodes of a sampler step and does nothing else.
+    # Stands in for srun. For a sampler step it writes a first sample for both nodes and then, like a sampler,
+    # runs until it is signalled; the test fails on its timeout if the script does not stop it.
     srun = bin_dir / "srun"
     srun.write_text(
         "#!/bin/bash\n"
         'for arg in "$@"; do case "$arg" in --output=*node-%N.csv) out="${arg#--output=}"; '
         'echo sample > "${out/\\%N/node1}"; echo sample > "${out/\\%N/node2}";; esac; done\n'
+        f'if [ -n "$out" ]; then echo $$ > {tmp_path}/sampler.pid; exec sleep 60; fi\n'
     )
     srun.chmod(0o755)
     squeue = bin_dir / "squeue"
@@ -555,7 +568,9 @@ def test_generated_script_closes_the_window_and_keeps_the_exit_code(
     squeue.write_text(f"#!/bin/bash\n{steps}\n")
     squeue.chmod(0o755)
     scancel = bin_dir / "scancel"
-    scancel.write_text(f'#!/bin/bash\necho "$@" > {tmp_path}/scancelled\n')
+    # Stands in for scancel: ends the sampler step, or fails and leaves it running.
+    end_step = f"kill $(cat {tmp_path}/sampler.pid)" if scancel_works else "exit 1"
+    scancel.write_text(f'#!/bin/bash\necho "$@" > {tmp_path}/scancelled\n{end_step}\n')
     scancel.chmod(0o755)
 
     result = subprocess.run(
