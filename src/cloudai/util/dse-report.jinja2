@@ -464,6 +464,7 @@
 
         document.querySelectorAll(".js-metric-chart").forEach((canvas) => {
             const {parameter, metric, points} = JSON.parse(document.getElementById(canvas.dataset.chartDataId).textContent);
+            canvas.parentElement.hidden = false;
             const geometric = points.length > 2 && points[0].x > 0 && points[1].x > points[0].x &&
                 points.every((p, i) => i < 2 || p.x / points[i - 1].x === points[1].x / points[0].x);
             new Chart(canvas, {
@@ -483,7 +484,7 @@
                     }
                 }
             });
-            canvas.parentElement.classList.add("is-enhanced");
+            canvas.closest(".dse-box").querySelector("details").open = false;
         });
 
         document.querySelectorAll(".js-reward-chart").forEach((canvas) => {
@@ -701,19 +702,22 @@
                     {% set chart_id = "metric-chart-data-" ~ case_index ~ "-" ~ loop.index0 %}
                     <div class="dse-box">
                         <h3>{{ chart.metric }} by {{ chart.parameter }}</h3>
-                        <div class="chart-shell">
+                        <div class="chart-shell" hidden>
                             <canvas class="js-metric-chart" data-chart-data-id="{{ chart_id }}"
                                     aria-label="{{ chart.metric }} by {{ chart.parameter }}"></canvas>
                         </div>
                         <script type="application/json" id="{{ chart_id }}">{{ chart | tojson }}</script>
-                        <table class="space-table chart-fallback">
-                            <thead><tr><th>{{ chart.parameter }}</th><th>{{ chart.metric }}</th></tr></thead>
-                            <tbody>
-                            {% for point in chart.points %}
-                                <tr><td>{{ point.x }}</td><td>{{ point.y }}</td></tr>
-                            {% endfor %}
-                            </tbody>
-                        </table>
+                        <details open>
+                            <summary>View data for {{ chart.metric }}</summary>
+                            <table class="space-table">
+                                <thead><tr><th>{{ chart.parameter }}</th><th>{{ chart.metric }}</th></tr></thead>
+                                <tbody>
+                                {% for point in chart.points %}
+                                    <tr><td>{{ point.x }}</td><td>{{ point.y }}</td></tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </details>
                     </div>
                     {% endfor %}
 

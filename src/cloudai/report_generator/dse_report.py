@@ -283,12 +283,18 @@ def _build_trajectory_steps(
             and not (step_dir / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME).is_file()
         ):
             step_run = None
+        metric_values = observation or record.get("observation")
         metrics = {}
-        if step_run and step_run.test.agent == "grid_search" and len(observation) == len(step_run.test.agent_metrics):
+        if (
+            step_run
+            and step_run.test.agent == "grid_search"
+            and isinstance(metric_values, list)
+            and len(metric_values) == len(step_run.test.agent_metrics)
+        ):
             config = GridSearchAgent.get_config_class().model_validate(step_run.test.agent_config or {})
             metrics = {
                 name: value
-                for name, value in zip(step_run.test.agent_metrics, observation, strict=True)
+                for name, value in zip(step_run.test.agent_metrics, metric_values, strict=True)
                 if value != config.rewards.metric_failure
             }
         steps.append(

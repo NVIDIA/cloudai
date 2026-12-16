@@ -278,8 +278,11 @@ class DSEReporter(Reporter):
         )
 
         report_path = self.results_root / f"{self.test_scenario.name}-dse-report.html"
+        if report_path.is_symlink() or not report_path.parent.resolve().is_relative_to(self.results_root.resolve()):
+            logging.warning("Skipping unsafe DSE report path %s", report_path)
+            return
         if not dse_cases:
-            if report_path.parent == self.results_root:
+            if not any(tr.is_dse_job for tr in self.test_scenario.test_runs):
                 report_path.unlink(missing_ok=True)
             return
 

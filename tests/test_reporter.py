@@ -956,14 +956,38 @@ def test_best_config_export_uses_shared_integrity_boundary(recorded_reader_repor
     assert {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()} == original
 
 
-def test_dse_reporter_removes_stale_html_after_last_trajectory_disappears(recorded_reader_report):
+@pytest.mark.parametrize("name", ["reader", "nested/reader"])
+def test_dse_reporter_retires_html_only_after_last_dse_case_is_removed(recorded_reader_report, name, benchmark_tr):
     reporter: DSEReporter
     reporter, directory = recorded_reader_report
-    report = reporter.results_root / f"{reporter.test_scenario.name}-dse-report.html"
+    reporter.test_scenario.name = name
+    report = reporter.results_root / f"{name}-dse-report.html"
+    report.parent.mkdir(exist_ok=True)
     reporter.generate()
-    assert report.is_file()
+    original = report.read_bytes()
 
     (directory / trajectory_module.Trajectory.file_name).unlink()
     reporter.generate()
+    assert report.read_bytes() == original
 
+    reporter.test_scenario.test_runs[:] = [benchmark_tr]
+    reporter.generate()
     assert not report.exists()
+
+
+@pytest.mark.parametrize("path", ["../reader", "linked/reader", "reader"])
+def test_dse_reporter_protects_external_files_during_render_and_cleanup(recorded_reader_report, path):
+    reporter: DSEReporter
+    reporter, _ = recorded_reader_report
+    reporter.test_scenario.name = path
+    root = reporter.results_root
+    outside = root.parent / "reader-dse-report.html"
+    outside.write_text("preserve")
+    (root / "linked").symlink_to(root.parent, target_is_directory=True)
+    (root / outside.name).symlink_to(outside)
+
+    reporter.generate()
+    assert outside.read_text() == "preserve"
+    reporter.test_scenario.test_runs.clear()
+    reporter.generate()
+    assert outside.read_text() == "preserve"

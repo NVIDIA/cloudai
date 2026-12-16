@@ -19,6 +19,7 @@ import csv
 import json
 import math
 
+import defusedxml.ElementTree as ET
 import pytest
 import toml
 
@@ -158,7 +159,8 @@ def test_report_preserves_reader_edge_cells(
     assert source.read_bytes() == original
 
 
-def test_grid_reports_observations_by_action_without_step_timings(recorded_reader_report):
+@pytest.mark.parametrize("observation", [[-99, 0], [float("nan"), 7]], ids=["configured-failure", "nan"])
+def test_grid_reports_observations_by_action_without_step_timings(recorded_reader_report, observation):
     reporter, directory = recorded_reader_report
     case = reporter.test_scenario.test_runs[0]
     case.test.extra_env_vars = {}
@@ -186,14 +188,18 @@ def test_grid_reports_observations_by_action_without_step_timings(recorded_reade
         writer.writerow([2, {"ngpus": 4}, -1, [0, 0]])
         writer.writerow([3, {"ngpus": 16}, 3, [6, 11]])
         writer.writerow([4, {"ngpus": 32}, 4, [12]])
-        writer.writerow([5, {"ngpus": 64}, 0, [-99, 0]])
+        writer.writerow([5, {"ngpus": 64}, 0, observation])
 
     (summary,) = build_dse_summaries(reporter.system, reporter.results_root, reporter.trs, [case])
 
     assert summary.observed_runtime == "n/a"
     assert summary.metric_charts == [
         {"parameter": "ngpus", "metric": "bandwidth", "points": [{"x": 2, "y": 0.00012346}, {"x": 8, "y": 0.00012345}]},
-        {"parameter": "ngpus", "metric": "latency", "points": [{"x": 2, "y": 1}, {"x": 8, "y": 7}, {"x": 64, "y": 0}]},
+        {
+            "parameter": "ngpus",
+            "metric": "latency",
+            "points": [{"x": 2, "y": 1}, {"x": 8, "y": 7}, {"x": 64, "y": observation[1]}],
+        },
     ]
 
     reporter.trs.clear()
@@ -204,6 +210,12 @@ def test_grid_reports_observations_by_action_without_step_timings(recorded_reade
         for script in html.split('<script type="application/json" id="metric-chart-data-')[1:]
     ]
     assert charts == summary.metric_charts
+    tables = html.split("<details open>")[1:]
+    for chart, fragment in zip(charts, tables, strict=True):
+        details = ET.fromstring("<details>" + fragment.split("</details>", 1)[0] + "</details>")
+        assert details.findtext("summary") == f"View data for {chart['metric']}"
+        rows = details.findall("table[@class='space-table']/tbody/tr")
+        assert [[cell.text for cell in row] for row in rows] == [[str(p["x"]), str(p["y"])] for p in chart["points"]]
 
 
 @pytest.mark.parametrize("agent, second_axis", [("random", False), ("grid_search", True)])
