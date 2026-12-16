@@ -252,7 +252,7 @@ Use the artifact with CI systems that accept JUnit XML, following [Publish resul
 ## Speed-of-Light comparisons
 
 CloudAI can compare NCCL and NIXL Bench measurements with configured Speed-of-Light (SOL) targets. Targets are
-validated while the system or scenario TOML is parsed. A target without `match` is the default; a matching target
+validated while the system, test, or scenario TOML is parsed. A target without `match` is the default; a matching target
 with more dimensions takes precedence:
 
 ```toml
@@ -290,5 +290,6 @@ test_name = "nixl-bench"
 value = 120.0
 ```
 
-The precedence is test case, then scenario, then system. NCCL and NIXL comparison v2 reports include measured, SOL,
+For each metric, targets are selected in this order: scenario case, referenced test TOML, scenario defaults, then
+system defaults. NCCL and NIXL comparison v2 reports include measured, SOL,
 and percentage-of-SOL columns and draw a shared SOL curve when every compared run resolves the same targets.

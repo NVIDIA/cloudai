@@ -14,6 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from __future__ import annotations
+
 import copy
 import logging
 import math
@@ -23,7 +25,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 from cloudai import core
-from cloudai.core import METRIC_ERROR, BaseRunner, JobSubmissionError, Registry, TestRun
 from cloudai.util.lazy_imports import lazy
 
 from .base_agent import BaseAgentConfig, RewardOverrides
@@ -44,8 +45,8 @@ class CloudAIGymEnv(BaseGym):
 
     def __init__(
         self,
-        test_run: TestRun,
-        runner: BaseRunner,
+        test_run: core.TestRun,
+        runner: core.BaseRunner,
         rewards: RewardOverrides,
         max_consecutive_rejected_proposals: int = BaseAgentConfig().max_consecutive_rejected_proposals,
         max_parallelism: int = 1,
@@ -59,7 +60,7 @@ class CloudAIGymEnv(BaseGym):
         self.max_parallelism = max_parallelism
         self._progress = test_run.step
         self._consecutive_rejections = 0
-        self.reward_function = Registry().get_reward_function(test_run.test.agent_reward_function)
+        self.reward_function = core.Registry().get_reward_function(test_run.test.agent_reward_function)
         self.params: EnvParams | None = EnvParams.from_test(test_run.test)
         self.trajectory = Trajectory(iteration_dir=self.iteration_dir)
         super().__init__()
@@ -237,11 +238,11 @@ class CloudAIGymEnv(BaseGym):
             self._progress += 1
             self._consecutive_rejections = 0
 
-    def _submit_trial(self, trial: Trial, test_run: TestRun, executing: dict[int, Trial]) -> None:
+    def _submit_trial(self, trial: Trial, test_run: core.TestRun, executing: dict[int, Trial]) -> None:
         error = "the trial was not started"  # e.g. the runner is shutting down
         try:
             self.runner.submit_test(test_run)
-        except JobSubmissionError:
+        except core.JobSubmissionError:
             raise
         except Exception as e:
             logging.error(f"Error running step {test_run.step}: {e}")
@@ -256,7 +257,7 @@ class CloudAIGymEnv(BaseGym):
     def _poll_trials(self, executing: dict[int, Trial], followers: dict[int, list[Trial]]) -> None:
         """Bypass scenario fail-fast handling so trial failures stay isolated."""
         completed = list(self.runner.poll_jobs())
-        ready: list[tuple[Trial, TestRun, core.JobStatusResult]] = []
+        ready: list[tuple[Trial, core.TestRun, core.JobStatusResult]] = []
         for job, job_status in completed:
             trial = executing[job.test_run.step]
             if not job_status.is_successful:
@@ -287,7 +288,7 @@ class CloudAIGymEnv(BaseGym):
         for job, _ in completed:
             del executing[job.test_run.step]
 
-    def _complete_trial(self, trial: Trial, test_run: TestRun, job_status: core.JobStatusResult) -> None:
+    def _complete_trial(self, trial: Trial, test_run: core.TestRun, job_status: core.JobStatusResult) -> None:
         """Read metrics from the completed run, not the serial caller's current run."""
         observation = self.get_observation(test_run)
         trial.observation = list(observation.values())
@@ -300,7 +301,7 @@ class CloudAIGymEnv(BaseGym):
         trial.status = "failed" if failed_metrics or not job_status.is_successful else "completed"
         trial.output_path = test_run.output_path
 
-    def _record(self, trial: Trial, test_run: TestRun | None = None) -> None:
+    def _record(self, trial: Trial, test_run: core.TestRun | None = None) -> None:
         """Update the serial view for callers that inspect env.test_run after stepping."""
         if self.runner.shutting_down:
             trial.status = "pending"
@@ -361,7 +362,7 @@ class CloudAIGymEnv(BaseGym):
         """
         return self.reward_function(list(observation.values()))
 
-    def get_observation(self, test_run: TestRun | None = None) -> dict[str, Any]:
+    def get_observation(self, test_run: core.TestRun | None = None) -> dict[str, Any]:
         test_run = self.test_run if test_run is None else test_run
         all_metrics = test_run.test.agent_metrics
         if not all_metrics:
@@ -370,7 +371,7 @@ class CloudAIGymEnv(BaseGym):
         observation: dict[str, Any] = {}
         for metric in all_metrics:
             v = test_run.get_metric_value(self.runner.system, metric)
-            if v is METRIC_ERROR:
+            if v is core.METRIC_ERROR:
                 v = self.rewards.metric_failure
             observation[metric] = v
         return observation

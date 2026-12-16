@@ -6,6 +6,18 @@ Test definition for a generic Slurm container test.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.id" />`id` | `str \| None` | `None` |  Constraints: `MinLen(min_length=1)`. |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.num_nodes" />`num_nodes` | `int \| list[int] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.nodes" />`nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.pin_nodes" />`pin_nodes` | `bool` | `False` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.exclude_nodes" />`exclude_nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.weight" />`weight` | `float` | `0.0` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.iterations" />`iterations` | `int` | `1` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.sol" />`sol` | `float \| dict[str, list[cloudai.metrics.SOLTarget]] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.ideal_perf" />`ideal_perf` | `float` | `1.0` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.time_limit" />`time_limit` | `str \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.dependencies" />`dependencies` | `list[cloudai.models.workload.TestRunDependencyModel]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.extra_srun_args" />`extra_srun_args` | `list[str]` | Factory: `list` |  |
 | <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.name" />`name` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.description" />`description` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.test_template_name" />`test_template_name` | `str` | Required |  |
@@ -24,5 +36,4 @@ Test definition for a generic Slurm container test.
 | <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.agent_reward_function" />`agent_reward_function` | `str` | `'inverse'` |  |
 | <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.agent_config" />`agent_config` | `dict[str, Any] \| None` | `None` | Agent configuration. |
 | <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.env_params" />`env_params` | `dict[str, cloudai.configurator.env_params.EnvParamSpec]` | Factory: `dict` | Environment parameters sampled by the env per trial. Sibling to cmd_args; not part of the agent's action space. CloudAIGymEnv samples, persists them in the trajectory output, and includes them in the trajectory cache key. |
-| <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.extra_srun_args" />`extra_srun_args` | `list[str]` | Factory: `list` |  |
 | <Anchor id="cloudai.workloads.slurm_container.slurm_container.SlurmContainerTestDefinition.scripts" />`scripts` | `list[cloudai._core.installables.file.File]` | Factory: `list` |  |

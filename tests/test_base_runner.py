@@ -75,7 +75,13 @@ def test_scenario(slurm_system: SlurmSystem) -> TestScenario:
     test = MyWorkload(name="n", description="d", test_template_name="wrk", cmd_args=CmdArgs())
     test_scenario = TestScenario(
         name="Test Scenario",
-        test_runs=[TestRun("tr-name", test, 1, [], output_path=slurm_system.output_path / "tr-name")],
+        test_runs=[
+            TestRun(
+                test_definition=test.model_copy(deep=True, update={"id": "tr-name", "num_nodes": 1}),
+                output_path=slurm_system.output_path / "tr-name",
+                nodes=[],
+            )
+        ],
     )
     return test_scenario
 
@@ -220,7 +226,7 @@ class TestPollJobs:
 
     def test_start_post_init_dependent_is_submitted_once_the_job_runs(self, run_mode: MyRunner, tr_main: TestRun):
         tr_dep = deepcopy(tr_main)
-        tr_dep.name = "dependent"
+        tr_dep.test.id = "dependent"
         tr_dep.dependencies = {"start_post_init": TestDependency(tr_main)}
         run_mode.test_scenario.test_runs.append(tr_dep)
         run_mode.submit_test(tr_main)
@@ -249,7 +255,7 @@ class TestPollJobs:
 
     def test_caller_handles_a_finished_job_before_the_next_one_is_checked(self, runner: MyRunner, tr_main: TestRun):
         tr_other = deepcopy(tr_main)
-        tr_other.name = "other"
+        tr_other.test.id = "other"
         runner.submit_test(tr_main)
         runner.submit_test(tr_other)
 
@@ -270,7 +276,7 @@ class TestMonitorJobs:
     def test_failed_job_stops_the_scenario(self, run_mode: MyRunner, tr_main: TestRun):
         cast(MyWorkload, tr_main.test).workload_status_result = JobStatusResult(False, "workload job failed")
         tr_other = deepcopy(tr_main)
-        tr_other.name = "other"
+        tr_other.test.id = "other"
         run_mode.submit_test(tr_main)
         run_mode.submit_test(tr_other)
 
@@ -296,7 +302,7 @@ class TestMonitorJobs:
         assert run_mode.jobs == []
 
     def test_job_is_resubmitted_for_every_iteration(self, runner: MyRunner, tr_main: TestRun):
-        tr_main.iterations = 3
+        tr_main.test.iterations = 3
         runner.submit_test(tr_main)
 
         assert [runner.monitor_jobs() for _ in range(3)] == [1, 1, 1]
@@ -309,9 +315,9 @@ class TestMonitorJobs:
     def test_completed_start_post_init_dependent_is_not_resubmitted(
         self, run_mode: MyRunner, tr_main: TestRun, source_finishes_with_dependent: bool
     ):
-        tr_main.iterations = 2
+        tr_main.test.iterations = 2
         tr_dep = deepcopy(tr_main)
-        tr_dep.name = "dependent"
+        tr_dep.test.id = "dependent"
         tr_dep.dependencies = {"start_post_init": TestDependency(tr_main)}
         run_mode.test_scenario.test_runs.append(tr_dep)
 
@@ -339,8 +345,8 @@ class TestMonitorJobs:
         self, runner: MyRunner, tr_main: TestRun
     ):
         tr_dep = deepcopy(tr_main)
-        tr_dep.name = "background"
-        tr_dep.iterations = 3
+        tr_dep.test.id = "background"
+        tr_dep.test.iterations = 3
         tr_dep.dependencies = {"end_post_comp": TestDependency(tr_main)}
         runner.test_scenario.test_runs.append(tr_dep)
 
@@ -357,7 +363,7 @@ class TestSubmitAndShutdown:
 
     def test_submission_error_terminates_outstanding_jobs(self, runner: MyRunner, tr_main: TestRun):
         tr_broken = deepcopy(tr_main)
-        tr_broken.name = "broken"
+        tr_broken.test.id = "broken"
         runner.test_scenario.test_runs.append(tr_broken)
         error = JobSubmissionError("broken", "cmd", "", "", "cannot submit")
         submit = runner._submit_test
@@ -403,7 +409,7 @@ class TestSubmitAndShutdown:
 
     def test_shutdown_attempts_every_job_then_raises_cancellation_error(self, runner: MyRunner, tr_main: TestRun):
         tr_other = deepcopy(tr_main)
-        tr_other.name = "other"
+        tr_other.test.id = "other"
         runner.submit_test(tr_main)
         runner.submit_test(tr_other)
 

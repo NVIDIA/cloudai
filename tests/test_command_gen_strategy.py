@@ -20,8 +20,7 @@ from typing import Any, cast
 import pytest
 import toml
 
-from cloudai.core import CommandGenStrategy, GitRepo, Registry, TestRun
-from cloudai.models.scenario import TestRunDetails
+from cloudai.core import CommandGenStrategy, GitRepo, Registry, TestRun, load_test_run
 from cloudai.models.workload import CmdArgs, TestDefinition
 from cloudai.systems.slurm.slurm_system import SlurmSystem
 from cloudai.workloads.dynamo_mocker import DynamoMockerTestDefinition
@@ -38,10 +37,10 @@ class MyCmdGen(CommandGenStrategy):
 @pytest.fixture
 def test_run() -> TestRun:
     return TestRun(
-        name="test_a",
-        num_nodes=1,
+        test_definition=TestDefinition(
+            name="n", description="d", test_template_name="tt", cmd_args=CmdArgs(), id="test_a", num_nodes=1
+        ),
         nodes=["node1"],
-        test=TestDefinition(name="n", description="d", test_template_name="tt", cmd_args=CmdArgs()),
     )
 
 
@@ -121,7 +120,7 @@ def test_saved_paths_round_trip(
     ]
     if template == "DynamoMocker":
         cast(DynamoMockerTestDefinition, definition).python_environment.venv_path = tmp_path / "venv"
-    tr = TestRun(name="paths", test=definition, num_nodes=1, nodes=[], output_path=tmp_path)
+    tr = TestRun(test_definition=definition.model_copy(update={"id": "paths", "num_nodes": 1}), output_path=tmp_path)
     get_strategy = (
         registry.get_json_gen_strategy if system_fixture == "k8s_system" else registry.get_command_gen_strategy
     )
@@ -129,5 +128,5 @@ def test_saved_paths_round_trip(
     strategy.store_test_run()
     data = toml.load(tmp_path / strategy.TEST_RUN_DUMP_FILE_NAME)
     assert data["test_definition"]["git_repos"][0]["installed_path"] == str(repo_path)
-    restored = TestRunDetails.model_validate(data)
+    restored = load_test_run(tmp_path / strategy.TEST_RUN_DUMP_FILE_NAME)
     assert restored.test_definition.git_repos[0].installed_path == repo_path

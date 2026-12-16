@@ -6,6 +6,18 @@ Test object for Sleep.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.id" />`id` | `str \| None` | `None` |  Constraints: `MinLen(min_length=1)`. |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.num_nodes" />`num_nodes` | `int \| list[int] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.nodes" />`nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.pin_nodes" />`pin_nodes` | `bool` | `False` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.exclude_nodes" />`exclude_nodes` | `list[str]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.weight" />`weight` | `float` | `0.0` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.iterations" />`iterations` | `int` | `1` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.sol" />`sol` | `float \| dict[str, list[cloudai.metrics.SOLTarget]] \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.ideal_perf" />`ideal_perf` | `float` | `1.0` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.time_limit" />`time_limit` | `str \| None` | `None` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.dependencies" />`dependencies` | `list[cloudai.models.workload.TestRunDependencyModel]` | Factory: `list` |  |
+| <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.extra_srun_args" />`extra_srun_args` | `list[str]` | Factory: `list` |  |
 | <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.name" />`name` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.description" />`description` | `str` | Required |  |
 | <Anchor id="cloudai.workloads.sleep.sleep.SleepTestDefinition.test_template_name" />`test_template_name` | `str` | Required |  |

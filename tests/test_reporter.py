@@ -32,7 +32,7 @@ import cloudai.configurator.trajectory as trajectory_module
 from cloudai import TestRun, TestScenario
 from cloudai.core import CommandGenStrategy, GitRepo, Registry, Reporter, System
 from cloudai.handlers import generate_reports
-from cloudai.models.scenario import ReportConfig, TestRunDetails
+from cloudai.models.scenario import ReportConfig
 from cloudai.report_generator.dse_report import build_dse_summaries
 from cloudai.report_generator.util import load_system_metadata
 from cloudai.reporter import (
@@ -343,14 +343,14 @@ class TestSlurmReportItem:
         run_dir = slurm_system.output_path / "run_dir"
         run_dir.mkdir(parents=True, exist_ok=True)
         tr = TestRun(
-            name="run_dir",
-            test=NCCLTestDefinition(
+            test_definition=NCCLTestDefinition(
                 name="nccl",
                 description="NCCL test",
                 test_template_name="NcclTest",
                 cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl"),
+                id="run_dir",
+                num_nodes=1,
             ),
-            num_nodes=1,
             nodes=["node1"],
             output_path=run_dir,
         )
@@ -362,14 +362,14 @@ class TestSlurmReportItem:
         run_dir = slurm_system.output_path / "run_dir"
         (run_dir / "metadata").mkdir(parents=True, exist_ok=True)
         tr = TestRun(
-            name="run_dir",
-            test=NCCLTestDefinition(
+            test_definition=NCCLTestDefinition(
                 name="nccl",
                 description="NCCL test",
                 test_template_name="NcclTest",
                 cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl"),
+                id="run_dir",
+                num_nodes=1,
             ),
-            num_nodes=1,
             nodes=["node1"],
             output_path=run_dir,
         )
@@ -383,14 +383,14 @@ class TestSlurmReportItem:
         with open(run_dir / "metadata" / "node-0.toml", "w") as f:
             toml.dump(slurm_metadata.model_dump(), f)
         tr = TestRun(
-            name="run_dir",
-            test=NCCLTestDefinition(
+            test_definition=NCCLTestDefinition(
                 name="nccl",
                 description="NCCL test",
                 test_template_name="NcclTest",
                 cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl"),
+                id="run_dir",
+                num_nodes=1,
             ),
-            num_nodes=1,
             nodes=["node1"],
             output_path=run_dir,
         )
@@ -405,14 +405,14 @@ class TestSlurmReportItem:
         with open(slurm_system.output_path / "metadata" / "node-0.toml", "w") as f:
             toml.dump(slurm_metadata.model_dump(), f)
         tr = TestRun(
-            name="run_dir",
-            test=NCCLTestDefinition(
+            test_definition=NCCLTestDefinition(
                 name="nccl",
                 description="NCCL test",
                 test_template_name="NcclTest",
                 cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl"),
+                id="run_dir",
+                num_nodes=1,
             ),
-            num_nodes=1,
             nodes=["node1"],
             output_path=run_dir,
         )
@@ -426,14 +426,14 @@ class TestSlurmReportItem:
         run_dir = slurm_system.output_path / "run_dir"
         run_dir.mkdir(parents=True, exist_ok=True)
         tr = TestRun(
-            name="run_dir",
-            test=NCCLTestDefinition(
+            test_definition=NCCLTestDefinition(
                 name="nccl",
                 description="NCCL test",
                 test_template_name="NcclTest",
                 cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl"),
+                id="run_dir",
+                num_nodes=1,
             ),
-            num_nodes=1,
             nodes=["node1"],
             output_path=run_dir,
         )
@@ -451,14 +451,14 @@ class TestSlurmReportItem:
         run_dir = slurm_system.output_path / "run_dir"
         run_dir.mkdir(parents=True, exist_ok=True)
         tr = TestRun(
-            name="run_dir",
-            test=NCCLTestDefinition(
+            test_definition=NCCLTestDefinition(
                 name="nccl",
                 description="NCCL test",
                 test_template_name="NcclTest",
                 cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl"),
+                id="run_dir",
+                num_nodes=1,
             ),
-            num_nodes=1,
             nodes=["node1"],
             output_path=run_dir,
         )
@@ -471,15 +471,25 @@ class TestSlurmReportItem:
         assert report_item.error_message == "command failed"
 
 
-def test_scenario_report_shows_pass_fail_status(
-    slurm_system: SlurmSystem, benchmark_tr: TestRun, monkeypatch: pytest.MonkeyPatch
+def test_scenario_report_shows_status_despite_invalid_snapshot(
+    slurm_system: SlurmSystem,
+    benchmark_tr: TestRun,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """Regression test for the bug where the saved HTML report never recorded pass/fail,
     only the terminal summary did."""
     from cloudai.core import JobStatusResult
 
+    run_root = slurm_system.output_path / benchmark_tr.name
+    (run_root / "0" / "test-run.toml").write_text(toml.dumps(benchmark_tr.model_dump(mode="json")))
+    invalid_snapshot = run_root / "1" / "test-run.toml"
+    invalid_snapshot.write_text("")
+
     monkeypatch.setattr(
-        type(benchmark_tr.test), "was_run_successful", lambda self, tr: JobStatusResult(False, "command failed")
+        type(benchmark_tr.test),
+        "was_run_successful",
+        lambda self, tr: JobStatusResult(False, "command failed"),
     )
 
     reporter = StatusReporter(
@@ -493,6 +503,9 @@ def test_scenario_report_shows_pass_fail_status(
     report_html = (slurm_system.output_path / "test-scenario.html").read_text()
     assert "FAILED" in report_html
     assert "command failed" in report_html
+    assert "benchmark iter=1" not in report_html
+    assert "benchmark iter=2" in report_html
+    assert str(invalid_snapshot) in caplog.text
 
 
 def test_scenario_report_escapes_error_message(
@@ -551,7 +564,9 @@ def test_junit_reporter_generates_testcases_with_status_logs_and_duration(
 
         return JobStatusResult(successful, message)
 
-    monkeypatch.setattr(type(benchmark_tr.test), "was_run_successful", lambda self, tr: was_run_successful(tr))
+    monkeypatch.setattr(
+        type(benchmark_tr.test_definition), "was_run_successful", lambda self, tr: was_run_successful(tr)
+    )
     reporter = JUnitReporter(
         slurm_system,
         TestScenario(name="test-scenario", test_runs=[benchmark_tr]),
@@ -669,24 +684,23 @@ def _create_dse_iteration(
             step_tr.step = step_no
             step_tr.output_path = step_dir
             with (step_dir / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME).open("w") as dump_file:
-                toml.dump(TestRunDetails.from_test_run(step_tr, "", "").model_dump(mode="json"), dump_file)
+                toml.dump(step_tr.model_dump(mode="json"), dump_file)
 
 
 def test_best_dse_config_among_equal_rewards_is_the_earliest_step(
     slurm_system: SlurmSystem, slurm_metadata: SlurmSystemMetadata
 ) -> None:
     dse_case = TestRun(
-        name="dse-case",
-        test=NCCLTestDefinition(
+        test_definition=NCCLTestDefinition(
+            id="dse-case",
+            num_nodes=1,
             name="nccl",
             description="NCCL case",
             test_template_name="NcclTest",
             cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl", ngpus=[1, 2]),
             agent_steps=2,
         ),
-        num_nodes=1,
         nodes=["node1"],
-        iterations=1,
     )
     # Trials are written as they finish, so the rows are not sorted by step.
     steps = [
@@ -715,8 +729,7 @@ def test_dse_reporter(
         slurm_metadata.mpi = slurm_metadata.cuda = slurm_metadata.nccl = None
 
     dse_case = TestRun(
-        name="dse-case",
-        test=NCCLTestDefinition(
+        test_definition=NCCLTestDefinition(
             name="nccl",
             description="NCCL case",
             test_template_name="NcclTest",
@@ -728,10 +741,11 @@ def test_dse_reporter(
                     url="https://github.com/NVIDIA/CloudAI.git", commit="main", installed_path=Path("/repo with spaces")
                 )
             ],
+            id="dse-case",
+            num_nodes=1,
+            iterations=1,
         ),
-        num_nodes=1,
         nodes=["node1"],
-        iterations=1,
     )
 
     steps = [
@@ -801,9 +815,7 @@ def test_dse_reporter(
         "observed_runtime": "6m",
         "efficiency_ratio": "~1.3x",
         "efficiency_steps": "3 / 4 steps",
-        "best_config_toml": toml.dumps(
-            TestRunDetails.from_test_run(best_tr, "", "").test_definition.model_dump(mode="json")
-        ),
+        "best_config_toml": toml.dumps(best_tr.test_definition.model_dump(mode="json")),
         "parameter_rows": [
             {
                 "name": "ngpus",

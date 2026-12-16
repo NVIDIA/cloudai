@@ -63,7 +63,11 @@ def vllm_tr(tmp_path: Path) -> TestRun:
         test_template_name="vllm",
         cmd_args=VllmCmdArgs(docker_image_url="nvcr.io/nvidia/vllm:latest"),
     )
-    tr = TestRun(name="vllm", test=tdef, num_nodes=1, nodes=[], output_path=tmp_path)
+    tr = TestRun(
+        test_definition=tdef.model_copy(deep=True, update={"id": "vllm", "num_nodes": 1}),
+        nodes=[],
+        output_path=tmp_path,
+    )
 
     (tr.output_path / VLLM_BENCH_JSON_FILE).write_text(BENCH_DATA.model_dump_json(), encoding="utf-8")
     return tr
@@ -218,7 +222,7 @@ def test_inference_reports(
 ) -> None:
     definition = cloudai.util.deep_merge(INFERENCE_DEFINITION, overrides)
     test = VllmTestDefinition.model_validate(definition)
-    tr = TestRun("vllm", test, nodes, [], output_path=tmp_path)
+    tr = TestRun(test_definition=test.model_copy(update={"id": "vllm", "num_nodes": nodes}), output_path=tmp_path)
     (tmp_path / "vllm-bench.json").write_text(
         json.dumps(
             {
