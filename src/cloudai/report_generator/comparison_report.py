@@ -740,7 +740,7 @@ class ComparisonReport(Reporter, ABC):
         runs: list[str] = []
         colors: list[str] = []
         color_cycle = cycle(["#1f77b4", "#17becf", "#2ca02c", "#bcbd22", "#ff7f0e"])
-        color_by_run = {item.name: next(color_cycle) for item in section.group.items}
+        color_by_run = {item.compact_name_v2: next(color_cycle) for item in section.group.items}
         info_column = section.info_columns[0]
 
         for df, item in zip(section.dfs, section.group.items, strict=True):
@@ -751,11 +751,11 @@ class ComparisonReport(Reporter, ABC):
                     if value is None:
                         continue
                     factor_category = category if len(section.data_columns) == 1 else f"{category} {data_column}"
-                    factors.append((factor_category, item.name))
+                    factors.append((factor_category, item.compact_name_v2))
                     values.append(value)
                     categories.append(factor_category)
-                    runs.append(item.name)
-                    colors.append(color_by_run[item.name])
+                    runs.append(item.compact_name_v2)
+                    colors.append(color_by_run[item.compact_name_v2])
 
         x_range = lazy.bokeh_models.FactorRange(*factors)
         x_range.range_padding = 0.1

@@ -24,7 +24,7 @@ import toml
 from cloudai.core import CommandGenStrategy
 from cloudai.models.scenario import TestRunDetails
 
-from .nccl import MPI_FAILURE_MARKER, NCCLTestDefinition
+from .nccl import NCCLTestDefinition
 
 
 class NcclTestStandaloneMPICommandGenStrategy(CommandGenStrategy):
@@ -81,13 +81,7 @@ class NcclTestStandaloneMPICommandGenStrategy(CommandGenStrategy):
     def gen_exec_command(self) -> str:
         command = self._command()
         output = self.test_run.output_path
-        marker = shlex.quote(str(output / MPI_FAILURE_MARKER))
-        stdout = shlex.quote(str(output / "stdout.txt"))
-        stderr = shlex.quote(str(output / "stderr.txt"))
-        full = (
-            f"rm -f {marker} || exit $?; {command} > {stdout} 2> {stderr} || "
-            f'{{ rc=$?; echo "MPI launcher exited with code $rc" > {marker}; exit "$rc"; }}'
-        )
+        full = f"{command} > {shlex.quote(str(output / 'stdout.txt'))} 2> {shlex.quote(str(output / 'stderr.txt'))}"
         output.mkdir(parents=True, exist_ok=True)
         details = TestRunDetails.from_test_run(self.test_run, test_cmd=command, full_cmd=full)
         with (output / self.TEST_RUN_DUMP_FILE_NAME).open("w", encoding="utf-8") as stream:

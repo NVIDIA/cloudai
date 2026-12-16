@@ -20,14 +20,9 @@ from pathlib import Path
 import pytest
 import toml
 
-from cloudai.core import METRIC_ERROR, TestRun
+from cloudai.core import TestRun
 from cloudai.systems.standalone import StandaloneSystem
-from cloudai.util import CommandShell
-from cloudai.workloads.nccl_test import (
-    NCCLTestDefinition,
-    NcclTestPerformanceReportGenerationStrategy,
-    NcclTestStandaloneMPICommandGenStrategy,
-)
+from cloudai.workloads.nccl_test import NCCLTestDefinition, NcclTestStandaloneMPICommandGenStrategy
 
 
 def test_standalone_mpi(standalone_system: StandaloneSystem, tmp_path: Path) -> None:
@@ -59,29 +54,3 @@ def test_standalone_mpi(standalone_system: StandaloneSystem, tmp_path: Path) -> 
     tr.nodes = ["node01"]
     with pytest.raises(ValueError, match="distinct MPI hostnames"):
         strategy.gen_exec_command()
-
-
-def test_mpi_exit_status_gates_peak_bandwidth(standalone_system: StandaloneSystem, nccl_tr: TestRun) -> None:
-    output = nccl_tr.output_path
-    launcher = output / "mock mpi"
-    fixture = output / "complete-output"
-    (output / "stdout.txt").rename(fixture)
-    test = NCCLTestDefinition.model_validate(
-        {
-            "name": "nccl",
-            "description": "MPI",
-            "test_template_name": "NcclTest",
-            "standalone_mpi": {"launcher": str(launcher), "binary_dir": "/shared/tests", "ranks_per_node": 1},
-            "cmd_args": {},
-        }
-    )
-    tr = TestRun(name="mpi", test=test, nodes=["node01"], num_nodes=1, output_path=output)
-    command = NcclTestStandaloneMPICommandGenStrategy(standalone_system, tr).gen_exec_command()
-    report = NcclTestPerformanceReportGenerationStrategy(standalone_system, tr)
-    for exit_code, expected in [(23, METRIC_ERROR), (0, 130.41)]:
-        launcher.write_text(f"#!/bin/sh\ncat {shlex.quote(str(fixture))}\nexit {exit_code}\n")
-        launcher.chmod(0o700)
-        with CommandShell().execute(command) as process:
-            process.communicate(timeout=10)
-            assert process.returncode == exit_code
-        assert report.get_metric("max-busbw-in-place") == expected

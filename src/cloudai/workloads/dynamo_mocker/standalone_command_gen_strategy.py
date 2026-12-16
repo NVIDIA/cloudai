@@ -207,4 +207,4 @@ class DynamoMockerStandaloneCommandGenStrategy(CommandGenStrategy):
         dump_path = output_path / self.TEST_RUN_DUMP_FILE_NAME
         trd = TestRunDetails.from_test_run(self.test_run, test_cmd=test_cmd, full_cmd=full_cmd)
         with dump_path.open("w", encoding="utf-8") as f:
-            toml.dump(trd.model_dump(), f)
+            toml.dump(trd.model_dump(), f, encoder=toml.TomlPathlibEncoder())

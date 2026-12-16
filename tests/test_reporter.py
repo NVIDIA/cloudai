@@ -16,6 +16,9 @@
 
 import copy
 import csv
+import html
+import os
+import re
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -25,11 +28,13 @@ import defusedxml.ElementTree as ET
 import pytest
 import toml
 
+import cloudai.configurator.trajectory as trajectory_module
 from cloudai import TestRun, TestScenario
-from cloudai.core import CommandGenStrategy, Registry, Reporter, System
+from cloudai.core import CommandGenStrategy, GitRepo, Registry, Reporter, System
 from cloudai.handlers import generate_reports
 from cloudai.models.scenario import ReportConfig, TestRunDetails
 from cloudai.report_generator.dse_report import build_dse_summaries
+from cloudai.report_generator.util import load_system_metadata
 from cloudai.reporter import (
     DSEReporter,
     JUnitReporter,
@@ -104,6 +109,78 @@ def test_create_tarball_preserves_full_name(tmp_path: Path, slurm_system: SlurmS
 
     with tarfile.open(tarball_path, "r:gz") as tar:
         assert f"{results_dir.name}/dummy.txt" in tar.getnames()
+
+
+@pytest.mark.parametrize("failing_step", ["taropen", "add"])  # initializing the archive, writing to it
+def test_create_tarball_failure_leaves_no_tarball(
+    tmp_path: Path, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch, failing_step: str
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tarfile.TarFile, failing_step, fail)
+    with pytest.raises(OSError, match="disk full"):
+        reporter.create_tarball(results_dir)
+
+    assert not list(tmp_path.glob("results.tgz*"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses filesystem permissions")
+def test_create_tarball_keeps_archive_it_cannot_open(tmp_path: Path, slurm_system: SlurmSystem) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    reporter.create_tarball(results_dir)
+    tarball_path = tmp_path / "results.tgz"
+    archive = tarball_path.read_bytes()
+    tarball_path.chmod(0o444)
+
+    with pytest.raises(PermissionError):
+        reporter.create_tarball(results_dir)
+
+    assert tarball_path.read_bytes() == archive
+
+
+def test_create_tarball_rebuild_keeps_permissions(tmp_path: Path, slurm_system: SlurmSystem) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    reporter.create_tarball(results_dir)
+    tarball_path = tmp_path / "results.tgz"
+    tarball_path.chmod(0o600)
+
+    reporter.create_tarball(results_dir)
+
+    assert tarball_path.stat().st_mode & 0o777 == 0o600
+
+
+def test_create_tarball_overlapping_creations_both_complete(
+    tmp_path: Path, slurm_system: SlurmSystem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results_dir = tmp_path / "results"
+    results_dir.mkdir()
+    (results_dir / "dummy.txt").write_text("dummy")
+    reporter = TarballReporter(slurm_system, TestScenario(name="dummy", test_runs=[]), results_dir, ReportConfig())
+    add = tarfile.TarFile.add
+    calls = 0
+
+    def add_during_another_creation(self: tarfile.TarFile, *args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            reporter.create_tarball(results_dir)
+        add(self, *args, **kwargs)
+
+    monkeypatch.setattr(tarfile.TarFile, "add", add_during_another_creation)
+    reporter.create_tarball(results_dir)
+
+    with tarfile.open(tmp_path / "results.tgz", "r:gz") as tar:
+        assert "results/dummy.txt" in tar.getnames()
+    assert [path.name for path in tmp_path.glob("results.tgz*")] == ["results.tgz"]
 
 
 @pytest.mark.parametrize(
@@ -546,6 +623,22 @@ def _write_slurm_system_metadata(step_dir: Path, slurm_metadata: SlurmSystemMeta
         toml.dump(slurm_metadata.model_dump(), f)
 
 
+def test_load_host_only_metadata(tmp_path: Path, slurm_metadata: SlurmSystemMetadata):
+    data = slurm_metadata.model_dump()
+    for section in ("mpi", "cuda", "nccl"):
+        del data[section]
+    del data["network"]["libfabric_version"]
+    metadata_dir = tmp_path / "metadata"
+    metadata_dir.mkdir()
+    with (metadata_dir / "node-0.toml").open("w") as f:
+        toml.dump(data, f)
+    loaded = load_system_metadata(tmp_path, tmp_path)
+    assert loaded is not None
+    assert loaded.slurm == slurm_metadata.slurm
+    assert loaded.system == slurm_metadata.system
+    assert loaded.mpi is None
+
+
 def _create_dse_iteration(
     case: TestRun,
     iteration: int,
@@ -579,11 +672,47 @@ def _create_dse_iteration(
                 toml.dump(TestRunDetails.from_test_run(step_tr, "", "").model_dump(mode="json"), dump_file)
 
 
+def test_best_dse_config_among_equal_rewards_is_the_earliest_step(
+    slurm_system: SlurmSystem, slurm_metadata: SlurmSystemMetadata
+) -> None:
+    dse_case = TestRun(
+        name="dse-case",
+        test=NCCLTestDefinition(
+            name="nccl",
+            description="NCCL case",
+            test_template_name="NcclTest",
+            cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl", ngpus=[1, 2]),
+            agent_steps=2,
+        ),
+        num_nodes=1,
+        nodes=["node1"],
+        iterations=1,
+    )
+    # Trials are written as they finish, so the rows are not sorted by step.
+    steps = [
+        {"step": 2, "action": {"ngpus": 2}, "reward": -5.0, "observation": [5], "elapsed_time_sec": 60},
+        {"step": 1, "action": {"ngpus": 1}, "reward": -5.0, "observation": [5], "elapsed_time_sec": 60},
+    ]
+    _create_dse_iteration(
+        dse_case, iteration=0, results_root=slurm_system.output_path, slurm_metadata=slurm_metadata, steps=steps
+    )
+    scenario = TestScenario(name="dse-ties", test_runs=[dse_case])
+
+    DSEReporter(slurm_system, scenario, slurm_system.output_path, ReportConfig()).generate()
+
+    best_config = toml.load(slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml")
+    assert best_config["cmd_args"]["ngpus"] == 1
+
+
+@pytest.mark.parametrize("host_only", [False, True])
 def test_dse_reporter(
     slurm_system: SlurmSystem,
     slurm_metadata: SlurmSystemMetadata,
+    host_only: bool,
 ) -> None:
     slurm_metadata.system.gpu_arch_type = "NVIDIA H100 80GB HBM3"
+    if host_only:
+        slurm_metadata.mpi = slurm_metadata.cuda = slurm_metadata.nccl = None
 
     dse_case = TestRun(
         name="dse-case",
@@ -594,6 +723,11 @@ def test_dse_reporter(
             cmd_args=NCCLCmdArgs(docker_image_url="fake://url/nccl", ngpus=[1, 2]),
             extra_env_vars={"VAR1": ["value1", "value2"]},
             agent_steps=3,
+            git_repos=[
+                GitRepo(
+                    url="https://github.com/NVIDIA/CloudAI.git", commit="main", installed_path=Path("/repo with spaces")
+                )
+            ],
         ),
         num_nodes=1,
         nodes=["node1"],
@@ -631,6 +765,15 @@ def test_dse_reporter(
         steps=steps,
     )
 
+    # Exercise the production save -> reload -> report/export lifecycle.
+    for step in steps:
+        step_tr = dse_case.apply_params_set(step["action"])
+        step_tr.current_iteration = 0
+        step_tr.step = step["step"]
+        step_tr.output_path = slurm_system.output_path / dse_case.name / "0" / str(step["step"])
+        strategy = Registry().get_command_gen_strategy(type(slurm_system), type(step_tr.test))
+        strategy(slurm_system, step_tr).store_test_run()
+
     scenario = TestScenario(
         name="single-dse-scenario",
         test_runs=[dse_case],
@@ -658,7 +801,9 @@ def test_dse_reporter(
         "observed_runtime": "6m",
         "efficiency_ratio": "~1.3x",
         "efficiency_steps": "3 / 4 steps",
-        "best_config_toml": toml.dumps(TestRunDetails.from_test_run(best_tr, "", "").test_definition.model_dump()),
+        "best_config_toml": toml.dumps(
+            TestRunDetails.from_test_run(best_tr, "", "").test_definition.model_dump(mode="json")
+        ),
         "parameter_rows": [
             {
                 "name": "ngpus",
@@ -689,3 +834,55 @@ def test_dse_reporter(
 
     assert (slurm_system.output_path / "single-dse-scenario-dse-report.html").exists()
     assert (slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml").exists()
+
+    exported = toml.load(slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml")
+    assert exported["git_repos"][0]["installed_path"] == "/repo with spaces"
+    report = (slurm_system.output_path / "single-dse-scenario-dse-report.html").read_text()
+    copied = re.search(r'<pre id="best-config-text-0">(.*?)</pre>', report, re.DOTALL)
+    assert copied is not None
+    assert toml.loads(html.unescape(copied.group(1)))["git_repos"][0]["installed_path"] == "/repo with spaces"
+
+
+@pytest.mark.parametrize(
+    "artifact",
+    [
+        "absent",
+        "orphan",
+        "duplicate-header",
+        "wide-row",
+        "missing-metadata-step",
+        "missing-observation",
+        "duplicate-metadata-step",
+        "core-metadata-overlap",
+    ],
+)
+def test_best_config_export_uses_shared_integrity_boundary(recorded_reader_report, artifact):
+    reporter, directory = recorded_reader_report
+    source = directory / "trajectory.csv"
+    if artifact == "absent":
+        source.unlink()
+    elif artifact == "orphan":
+        source.unlink()
+        (directory / "metadata.csv").write_text("step,execution.ticket\n0,T-0\n")
+    elif artifact == "duplicate-header":
+        source.write_text("step,action,reward,reward,observation\n0,{},1,2,[]\n")
+    elif artifact == "wide-row":
+        source.write_text("step,action,reward,observation\n0,{},1,[],extra\n")
+    elif artifact == "missing-metadata-step":
+        source.write_text("step,action,reward,observation\n0,{},1,[]\n1,{},2,[]\n")
+        (directory / "metadata.csv").write_text("step,execution.ticket\n0,T-0\n")
+    elif artifact == "missing-observation":
+        source.write_text("step,action,reward\n0,{},1\n")
+    elif artifact == "duplicate-metadata-step":
+        source.write_text("step,action,reward,observation\n0,{},1,[]\n")
+        (directory / "metadata.csv").write_text("step,execution.ticket\n0,T-0\n0,T-1\n")
+    else:
+        source.write_text("step,action,reward,observation\n0,{},1,[]\n")
+        (directory / "metadata.csv").write_text("step,reward.detail\n0,forbidden\n")
+    original = {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
+    if artifact == "absent":
+        assert reporter.report_best_dse_config() is None
+    else:
+        with pytest.raises(trajectory_module.TrajectoryLoadError):
+            reporter.report_best_dse_config()
+    assert {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()} == original

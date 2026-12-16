@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import shlex
+from datetime import date
 from pathlib import Path
 from typing import cast
 
@@ -945,6 +946,9 @@ def test_gen_script_args_writes_hicache_object_as_toml(strategy: AIDynamoSlurmCo
             "posix": {
                 "active": True,
                 "use_uring": "false",
+                "directory": Path("/cache with spaces"),
+                "fallbacks": [Path("/cache-one"), Path("/cache-two")],
+                "created": date(2026, 1, 2),
             },
         }
     }
@@ -959,6 +963,9 @@ def test_gen_script_args_writes_hicache_object_as_toml(strategy: AIDynamoSlurmCo
     )
     assert config["plugin"]["posix"]["active"] is True
     assert config["plugin"]["posix"]["use_uring"] == "false"
+    assert config["plugin"]["posix"]["directory"] == "/cache with spaces"
+    assert config["plugin"]["posix"]["fallbacks"] == ["/cache-one", "/cache-two"]
+    assert config["plugin"]["posix"]["created"] == date(2026, 1, 2)
 
 
 def test_hicache_config_supports_dse(test_run: TestRun) -> None:

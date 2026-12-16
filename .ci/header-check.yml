@@ -3,15 +3,18 @@ general:
     - "\\.git.*"
     - "__pycache__"
     - "\\.egg-info"
-    - "\\.(ya?ml|md|txt|jinja2|sh|log|ipynb|rst|json)$"
+    - "\\.(ya?ml|mdx?|txt|jinja2|sh|log|ipynb|rst|json)$"
     - "tests/ref_data/*"
     - "results/*"
     - "doc/_build/*"
+    - "doc/assets/.*\\.svg$"
     - "uv.lock"
     # Jenkins pipeline definitions carry no license header by convention.
     # The checker fails on any file it has no rule for, so this must be an
     # explicit exclusion rather than simply absent from the include list.
     - "Jenkinsfile(\\..+)?$"
+    # CI image recipes, same as the Jenkins pipeline definitions above.
+    - "Dockerfile(\\..+)?$"
 
 apache-2.0:
   validate-spdx-license: true

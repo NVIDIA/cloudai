@@ -106,3 +106,42 @@ def test_bokeh_report_generation(slurm_system: SlurmSystem, ucc_tr: TestRun):
     report_gen = UCCTestReportGenerationStrategy(slurm_system, ucc_tr)
     report_gen.generate_report()
     assert (ucc_tr.output_path / "cloudai_ucc_test_bokeh_report.html").exists()
+
+
+@pytest.mark.parametrize("bandwidth", ["0.00 0.00 0.00", "N/A N/A N/A"])
+def test_was_run_successful(ucc_tr: TestRun, bandwidth: str) -> None:
+    stdout_path = ucc_tr.output_path / "stdout.txt"
+    stdout_path.write_text("\n".join(UCC_LOG.splitlines()[:15]) + f"\n1 4 977.52 952.26 1004.35 {bandwidth}\n")
+    (ucc_tr.output_path / "stderr.txt").write_text("A harmless warning\n")
+
+    assert ucc_tr.test.was_run_successful(ucc_tr).is_successful
+
+
+@pytest.mark.parametrize(
+    "output",
+    [None, "", "\n".join(UCC_LOG.splitlines()[:15]), UCC_LOG.replace("977.52", "invalid")],
+    ids=["missing", "empty", "header-only", "invalid-timing"],
+)
+def test_was_run_successful_without_valid_results(ucc_tr: TestRun, output: str | None) -> None:
+    stdout_path = ucc_tr.output_path / "stdout.txt"
+    if output is None:
+        stdout_path.unlink()
+    else:
+        stdout_path.write_text(output)
+
+    result = ucc_tr.test.was_run_successful(ucc_tr)
+
+    assert not result.is_successful
+    assert str(stdout_path) in result.error_message
+
+
+@pytest.mark.parametrize("log_name", ["stdout.txt", "stderr.txt"])
+def test_was_run_successful_with_benchmark_failure(ucc_tr: TestRun, log_name: str) -> None:
+    log_path = ucc_tr.output_path / log_name
+    with log_path.open("a") as log:
+        log.write("Benchmark failed with status -1 UCC_ERR_NO_MESSAGE\n")
+
+    result = ucc_tr.test.was_run_successful(ucc_tr)
+
+    assert not result.is_successful
+    assert str(log_path) in result.error_message

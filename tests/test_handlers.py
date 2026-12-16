@@ -42,6 +42,7 @@ from cloudai.core import (
     TestScenarioParsingError,
 )
 from cloudai.handlers import (
+    _validate_parallel_dse_config,
     execute_experiment,
     handle_dse_job,
     prepare_installation,
@@ -265,6 +266,7 @@ def test_dse_run_cache(base_tr: TestRun, tmp_path, caplog: pytest.LogCaptureFixt
     inner_runner.test_scenario = TestScenario(name="test_scenario", test_runs=[base_tr])
     inner_runner.jobs = {}
     inner_runner.testrun_to_job_map = {}
+    inner_runner.shutting_down = False
 
     def _job_output_path(tr: TestRun, create: bool = True):
         output_path = inner_runner.scenario_root / tr.name / f"{tr.current_iteration}" / f"{tr.step}"
@@ -291,7 +293,7 @@ def test_dse_run_cache(base_tr: TestRun, tmp_path, caplog: pytest.LogCaptureFixt
     )
     reporter.load_test_runs()
 
-    assert inner_runner.run.call_count == 2
+    assert [call.args[0].step for call in inner_runner.submit_test.call_args_list] == [1, 3]
     assert (trajectory_dir / "1").exists()
     assert not (trajectory_dir / "2").exists()
     assert (trajectory_dir / "3").exists()
@@ -402,6 +404,24 @@ def test_verify_test_scenarios_parses_test_configs_once_regardless_of_scenario_c
         return len(driven)
 
     assert parse_all_calls_for(1) == parse_all_calls_for(5)
+
+
+@pytest.mark.parametrize("hook_field", ["pre_test", "post_test"])
+def test_verify_test_scenarios_accepts_scenario_with_hooks(
+    hook_field: str, tmp_path: Path, write_parseable_test: Callable[[Path, str], None]
+) -> None:
+    main_test = tmp_path / "main_test.toml"
+    write_parseable_test(main_test, "main_test")
+    hook_test = tmp_path / "hook_test.toml"
+    write_parseable_test(hook_test, "hook_test")
+    hook = tmp_path / "hook.toml"
+    hook.write_text('name = "hook"\n\n[[Tests]]\nid = "Tests.hook"\ntest_name = "hook_test"\n')
+    scenario = tmp_path / "scenario.toml"
+    scenario.write_text(
+        f'name = "scenario"\n{hook_field} = "hook"\n\n[[Tests]]\nid = "Tests.main"\ntest_name = "main_test"\n'
+    )
+
+    assert verify_test_scenarios([scenario], [main_test], [hook], [hook_test]) == 0
 
 
 def test_verify_test_scenarios_reports_an_unparseable_hook_test_no_scenario_references(
@@ -761,3 +781,20 @@ def test_verify_test_scenarios_allows_env_params_with_dse(
     good = TestScenario(name="s", test_runs=[dse_tr])
     monkeypatch.setattr(Parser, "parse_test_scenario", lambda *a, **k: good)
     assert verify_test_scenarios([Path("dummy.toml")], [], [], []) == 0
+
+
+@pytest.mark.parametrize(
+    ("scheduler", "parallelism", "pin_nodes", "error"),
+    [
+        ("slurm", 2, True, "pin_nodes"),
+        ("kubernetes", 2, False, "not isolated"),
+        ("slurm", 1, True, None),
+        ("kubernetes", 1, False, None),
+        ("slurm", 2, False, None),
+    ],
+)
+def test_parallel_dse_configuration(scheduler, parallelism, pin_nodes, error, base_tr, slurm_system):
+    slurm_system.scheduler = scheduler
+    base_tr.pin_nodes = pin_nodes
+    message = _validate_parallel_dse_config(base_tr, slurm_system, parallelism)
+    assert (message is None) if error is None else (message is not None and error in message)

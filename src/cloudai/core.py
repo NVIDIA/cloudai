@@ -25,6 +25,7 @@ from ._core.command_gen_strategy import CommandGenStrategy
 from ._core.exceptions import (
     JobFailureError,
     JobIdRetrievalError,
+    JobSubmissionError,
     MissingTestError,
     SystemConfigParsingError,
     TestConfigParsingError,
@@ -59,6 +60,7 @@ from ._core.test_scenario import (
     TestScenario,
 )
 from .configurator.base_agent import BaseAgent, BaseAgentConfig, RewardOverrides
+from .configurator.base_gym import Proposal, Trial
 from .configurator.cloudai_gym import CloudAIGymEnv
 from .configurator.env_params import (
     CategoricalEncoding,
@@ -71,7 +73,7 @@ from .configurator.gymnasium_adapter import GymnasiumAdapter
 from .models.workload import CmdArgs, NsysConfiguration, PredictorConfig, TestDefinition
 from .parser import Parser
 from .reporter import JUnitReporter, PerTestReporter, StatusReporter, TarballReporter
-from .s3_reporter import S3UploadConfig, S3UploadReporter
+from .s3_reporter import PreparedS3Upload, S3UploadConfig, S3UploadReporter, S3UploadRequest
 from .test_parser import TestParser
 from .test_scenario_parser import TestScenarioParser
 from .util.object_store import ObjectStore, S3ObjectStore, UploadStats
@@ -104,6 +106,7 @@ __all__ = [
     "JobFailureError",
     "JobIdRetrievalError",
     "JobStatusResult",
+    "JobSubmissionError",
     "JsonGenStrategy",
     "MetricErrorSentinel",
     "MetricValue",
@@ -114,6 +117,8 @@ __all__ = [
     "Parser",
     "PerTestReporter",
     "PredictorConfig",
+    "PreparedS3Upload",
+    "Proposal",
     "PythonEnvironment",
     "PythonExecutable",
     "Registry",
@@ -124,6 +129,7 @@ __all__ = [
     "S3ObjectStore",
     "S3UploadConfig",
     "S3UploadReporter",
+    "S3UploadRequest",
     "StatusReporter",
     "StructuredObservationProducer",
     "System",
@@ -137,6 +143,7 @@ __all__ = [
     "TestScenario",
     "TestScenarioParser",
     "TestScenarioParsingError",
+    "Trial",
     "UploadStats",
     "case_name",
     "format_validation_error",

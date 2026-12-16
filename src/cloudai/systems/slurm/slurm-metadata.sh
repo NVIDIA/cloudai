@@ -118,12 +118,26 @@ doca_host_version = "$(doca_host_version)"
 EOF
 }
 
+identity_metadata() {
+    cat <<EOF
+user = "${USER:-$(whoami)}"
+
+[slurm]
+cluster_name = "${SLURM_CLUSTER_NAME:-null}"
+node_list = "${SLURM_NODELIST:-null}"
+num_nodes = "${SLURM_NNODES:-null}"
+ntasks_per_node = "${SLURM_NTASKS_PER_NODE:-null}"
+ntasks = "${SLURM_NTASKS:-null}"
+job_id = "${SLURM_JOBID:-null}"
+EOF
+}
+
 runtime_metadata() {
     local driver_version hpcx_version=${HPCX_DIR##*/}
     driver_version="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -n1)"
 
+    identity_metadata
     cat <<EOF
-user = "${USER:-$(whoami)}"
 
 [mpi]
 mpi_type = "$(mpirun --version 2>/dev/null | grep -qi 'open mpi' && echo openmpi || echo null)"
@@ -141,14 +155,6 @@ cuda_toolkit_version = "$(cuda_toolkit_version)"
 version = "${NCCL_VERSION:-null}"
 commit_sha = "${NCCL_COMMIT_SHA:-null}"
 
-[slurm]
-cluster_name = "${SLURM_CLUSTER_NAME:-null}"
-node_list = "${SLURM_NODELIST:-null}"
-num_nodes = "${SLURM_NNODES:-null}"
-ntasks_per_node = "${SLURM_NTASKS_PER_NODE:-null}"
-ntasks = "${SLURM_NTASKS:-null}"
-job_id = "${SLURM_JOBID:-null}"
-
 [network]
 libfabric_version = "$(libfabric_version)"
 EOF
@@ -159,6 +165,10 @@ case "${1:-all}" in
         runtime_metadata
         ;;
     host)
+        if [[ "${2:-}" == "--standalone" ]]; then
+            identity_metadata
+            echo "[network]"
+        fi
         echo
         physical_network_metadata
         echo

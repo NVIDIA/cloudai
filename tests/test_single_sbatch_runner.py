@@ -345,6 +345,7 @@ def test_single_tr_block(sleep_tr: TestRun, slurm_system: SlurmSystem) -> None:
     [
         ("bo_gp", {}, "supports only grid_search"),
         ("grid_search", {"max_consecutive_rejected_proposals": 2}, "unsupported for single-sbatch DSE"),
+        ("grid_search", {"max_parallelism": 2}, "Single-sbatch DSE supports only max_parallelism = 1"),
     ],
 )
 def test_single_sbatch_rejects_adaptive_retry_settings(
@@ -361,6 +362,7 @@ def test_single_sbatch_rejects_adaptive_retry_settings(
 
 def test_unroll_dse(nccl_tr: TestRun, slurm_system: SlurmSystem) -> None:
     nccl_tr.test.extra_env_vars["NCCL_VAR"] = ["v1", "v2"]
+    nccl_tr.test.agent_config = {"max_parallelism": 1}
     tc = TestScenario(name="tc", test_runs=[nccl_tr])
     runner = SingleSbatchRunner(mode="run", system=slurm_system, test_scenario=tc, output_path=slurm_system.output_path)
 

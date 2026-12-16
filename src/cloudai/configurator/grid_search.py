@@ -15,7 +15,10 @@
 # limitations under the License.
 
 import itertools
+from collections.abc import Iterator
 from typing import Any, Dict, List, Tuple
+
+from cloudai.configurator import base_gym
 
 from .base_agent import BaseAgent, BaseAgentConfig
 from .cloudai_gym import CloudAIGymEnv
@@ -88,6 +91,11 @@ class GridSearchAgent(BaseAgent):
         self.index += 1
         step = self.index
         return step, action
+
+    def select_batch(self, observation: list[float] | None = None) -> Iterator[base_gym.Proposal]:
+        """Yield every remaining grid combination; grid search never needs feedback."""
+        while (proposal := self.select_action(observation)) is not None:
+            yield proposal
 
     def update_policy(self, _feedback: Dict[str, Any]) -> None:
         """

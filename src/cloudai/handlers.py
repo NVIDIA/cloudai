@@ -30,15 +30,18 @@ import yaml
 import cloudai.models.output
 from cloudai.configurator.env_params import validate_domain_randomization_active
 from cloudai.core import (
+    BaseAgent,
     BaseInstaller,
     CloudAIGymEnv,
     Installable,
+    JobSubmissionError,
     MissingTestError,
     Parser,
     Registry,
     Runner,
     System,
     TestParser,
+    TestRun,
     TestScenario,
     TestScenarioParsingError,
 )
@@ -121,10 +124,18 @@ def _scenario_installables(scenario: TestScenario) -> list[Installable]:
     return installables
 
 
+def _validate_parallel_dse_config(test_run: TestRun, system: System, max_parallelism: int) -> str | None:
+    if max_parallelism <= 1:
+        return None
+    if system.scheduler == "kubernetes":
+        return "Parallel DSE trials are not supported on Kubernetes: trial resources are not isolated."
+    if test_run.pin_nodes:
+        return f"'pin_nodes' is not supported with 'max_parallelism' greater than 1 (test '{test_run.name}')."
+    return None
+
+
 def handle_dse_job(runner: Runner) -> int:
     registry = Registry()
-
-    original_test_runs = copy.deepcopy(runner.runner.test_scenario.test_runs)
 
     has_dependencies = any(tr.dependencies for tr in runner.runner.test_scenario.test_runs)
     if has_dependencies:
@@ -137,8 +148,9 @@ def handle_dse_job(runner: Runner) -> int:
     err = 0
     try:
         for tr in runner.runner.test_scenario.test_runs:
+            if runner.runner.shutting_down:
+                break
             test_run = copy.deepcopy(tr)
-
             agent_type = test_run.test.agent
             if not registry.has_agent(agent_type):
                 logging.error(
@@ -151,32 +163,43 @@ def handle_dse_job(runner: Runner) -> int:
 
             agent_config_data = test_run.test.agent_config or {}
             agent_config = agent_class.get_config_class()(**agent_config_data)
+            parallel_error = _validate_parallel_dse_config(test_run, runner.runner.system, agent_config.max_parallelism)
+            if parallel_error:
+                logging.error(parallel_error)
+                err = 1
+                continue
             env = CloudAIGymEnv(
                 test_run=test_run,
                 runner=runner.runner,
                 rewards=agent_config.rewards,
                 max_consecutive_rejected_proposals=agent_config.max_consecutive_rejected_proposals,
+                max_parallelism=agent_config.max_parallelism,
             )
             if agent_config.start_action == "first":
                 logging.info(f"Using deterministic first sweep for the chosen agent: {env.first_sweep}.")
 
             agent = agent_class(env, agent_config)
             logging.debug(f"Created agent {agent.__class__.__name__}.")
+            if agent_config.max_parallelism > 1 and type(agent).select_batch is BaseAgent.select_batch:
+                logging.warning(
+                    f"Agent '{agent_type}' proposes one action at a time; "
+                    f"max_parallelism={agent_config.max_parallelism} has no effect."
+                )
 
             env.update_output()
             try:
                 err |= agent.run()
             finally:
                 env.update_output()
+    except JobSubmissionError:
+        raise
     except Exception as exc:
         logging.exception("DSE job aborted by an unexpected error; generating reports before failing.")
         _record_run_failure(runner.runner.scenario_root, exc)
         raise
-    finally:
-        runner.runner.test_scenario.test_runs = original_test_runs
 
-    logging.info("All jobs are complete.")
-    return err
+    logging.info("DSE is cancelled." if runner.runner.shutting_down else "All jobs are complete.")
+    return 1 if runner.runner.shutting_down else err
 
 
 def _record_run_failure(result_dir: Path, error: BaseException) -> None:
@@ -208,7 +231,7 @@ def generate_reports(
         cfg = registry.report_configs.get(name, ReportConfig(enable=False))
         if scenario_cfg := test_scenario.reports.get(name):
             cfg = scenario_cfg
-        elif isinstance(system, SlurmSystem) and system.reports and name in system.reports:
+        elif system.reports and name in system.reports:
             cfg = system.reports[name]
         logging.debug(f"Report '{name}' config is: {cfg.model_dump_json(indent=None)}")
 

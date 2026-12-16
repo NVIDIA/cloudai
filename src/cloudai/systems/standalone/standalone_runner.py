@@ -47,7 +47,7 @@ class StandaloneRunner(BaseRunner):
         metrics: list[cloudai.models.output.Metric] = []
         if result is not None:
             status = "completed" if result.is_successful else "failed"
-            if job.terminated_by_dependency:
+            if job.terminated_by_dependency or (self.shutting_down and not result.is_successful):
                 status = "cancelled"
             if result.is_successful:
                 try:
@@ -70,6 +70,11 @@ class StandaloneRunner(BaseRunner):
     def on_job_completion(self, job: BaseJob) -> None:
         standalone_job = cast(StandaloneJob, job)
         standalone_job.finish = datetime.datetime.now(datetime.timezone.utc)
+        if standalone_job.process is not None:
+            # The process is over: close its pipes instead of leaving them to the garbage collector.
+            for stream in (standalone_job.process.stdout, standalone_job.process.stderr):
+                if stream is not None:
+                    stream.close()
 
     def _submit_test(self, tr: TestRun) -> StandaloneJob:
         logging.info(f"Running test: {tr.name}")

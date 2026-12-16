@@ -16,8 +16,10 @@
 
 from typing import Literal, Optional, Union
 
-from cloudai.core import DockerImage, Installable
+from cloudai.core import DockerImage, Installable, JobStatusResult, TestRun
 from cloudai.models.workload import CmdArgs, TestDefinition
+
+from .report_generation_strategy import parse_ucc_output
 
 
 class UCCCmdArgs(CmdArgs):
@@ -87,3 +89,26 @@ class UCCTestDefinition(TestDefinition):
     @property
     def installables(self) -> list[Installable]:
         return [self.docker_image]
+
+    def was_run_successful(self, tr: TestRun) -> JobStatusResult:
+        stdout_path = tr.output_path / "stdout.txt"
+        if not stdout_path.is_file():
+            return JobStatusResult(is_successful=False, error_message=f"UCC output file not found: {stdout_path}")
+
+        for log_path in (stdout_path, tr.output_path / "stderr.txt"):
+            if log_path.is_file() and "Benchmark failed with status" in log_path.read_text():
+                return JobStatusResult(is_successful=False, error_message=f"UCC benchmark failure in {log_path}")
+
+        data = parse_ucc_output(stdout_path)
+        if data is None:
+            return JobStatusResult(
+                is_successful=False,
+                error_message=f"No UCC result rows found in {stdout_path}. Check stdout.txt and stderr.txt for errors.",
+            )
+
+        try:
+            data[["Time Avg (us)", "Time Min (us)", "Time Max (us)"]].astype(float)
+        except ValueError:
+            return JobStatusResult(is_successful=False, error_message=f"Invalid UCC timing results in {stdout_path}")
+
+        return JobStatusResult(is_successful=True)

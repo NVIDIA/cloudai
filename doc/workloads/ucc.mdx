@@ -1,0 +1,70 @@
+<Anchor id="ucc" />
+
+This workload (`test_template_name` is `UCCTest`) allows users to execute UCC benchmarks within the CloudAI framework.
+
+A run passes when `stdout.txt` contains UCC result rows with numeric average, minimum, and maximum timings.
+Missing, empty, or header-only output fails the success check, as does a `Benchmark failed with status` message
+in `stdout.txt` or `stderr.txt`. Bandwidth values may be `N/A` for collectives that do not report bandwidth.
+For failed runs, inspect both log files in the run's output directory.
+
+<Anchor id="usage-examples" />
+
+## Usage Examples
+
+Test TOML example:
+
+```toml
+name = "ucc"
+description = "Example UCC test"
+test_template_name = "UCCTest"
+
+[cmd_args]
+docker_image_url = "nvcr.io#nvidia/pytorch:25.06-py3"
+```
+
+Test Scenario example:
+
+```toml
+name = "ucc-test"
+
+[[Tests]]
+id = "ucc.1"
+num_nodes = 1
+time_limit = "00:02:00"
+
+test_name = "ucc"
+```
+
+Test-in-Scenario example:
+
+```toml
+name = "ucc-test"
+
+[[Tests]]
+id = "ucc.1"
+num_nodes = 1
+time_limit = "00:02:00"
+
+name = "ucc"
+description = "Example UCC test"
+test_template_name = "UCCTest"
+
+[Tests.cmd_args]
+docker_image_url = "nvcr.io#nvidia/pytorch:25.06-py3"
+```
+
+<Anchor id="api-documentation" />
+
+## API Documentation
+
+<Anchor id="command-arguments" />
+
+### Command Arguments
+
+<Markdown src="/generated/cloudai.workloads.ucc-test.ucc.ucccmdargs.mdx" />
+
+<Anchor id="test-definition" />
+
+### Test Definition
+
+<Markdown src="/generated/cloudai.workloads.ucc-test.ucc.ucctestdefinition.mdx" />

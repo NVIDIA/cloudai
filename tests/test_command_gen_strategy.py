@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
-# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -14,11 +14,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import pytest
+from pathlib import Path
+from typing import Any, cast
 
-from cloudai.core import CommandGenStrategy, TestRun
+import pytest
+import toml
+
+from cloudai.core import CommandGenStrategy, GitRepo, Registry, TestRun
+from cloudai.models.scenario import TestRunDetails
 from cloudai.models.workload import CmdArgs, TestDefinition
 from cloudai.systems.slurm.slurm_system import SlurmSystem
+from cloudai.workloads.dynamo_mocker import DynamoMockerTestDefinition
 
 
 class MyCmdGen(CommandGenStrategy):
@@ -69,3 +75,59 @@ def test_final_env_vars_can_override(slurm_system: SlurmSystem, test_run: TestRu
     cmd_gen.final_env_vars["VAR1"] = "V1"
 
     assert cmd_gen.final_env_vars == {"VAR1": "V1"}
+
+
+@pytest.mark.parametrize(
+    "template,system_fixture,args",
+    [
+        ("Sleep", "slurm_system", {}),
+        ("Sleep", "k8s_system", {}),
+        ("Sleep", "standalone_system", {}),
+        ("Fio", "standalone_system", {"fio_binary": "fio", "args": {"name": "smoke"}}),
+        (
+            "Aiconfigurator",
+            "standalone_system",
+            {
+                "model_name": "LLAMA3.1_70B",
+                "system": "h200_sxm",
+                "isl": 4000,
+                "osl": 500,
+                "agg": {"batch_size": 1, "ctx_tokens": 4000},
+            },
+        ),
+        ("DynamoMocker", "standalone_system", {}),
+    ],
+)
+def test_saved_paths_round_trip(
+    template: str,
+    system_fixture: str,
+    args: dict[str, Any],
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+) -> None:
+    system = request.getfixturevalue(system_fixture)
+    registry = Registry()
+    definition = registry.test_definitions_map[template].model_validate(
+        {
+            "name": "paths",
+            "description": "Path round trip",
+            "test_template_name": template,
+            "cmd_args": args,
+        }
+    )
+    repo_path = tmp_path / "repo with spaces and 'quotes'"
+    definition.git_repos = [
+        GitRepo(url="https://github.com/NVIDIA/CloudAI.git", commit="main", installed_path=repo_path)
+    ]
+    if template == "DynamoMocker":
+        cast(DynamoMockerTestDefinition, definition).python_environment.venv_path = tmp_path / "venv"
+    tr = TestRun(name="paths", test=definition, num_nodes=1, nodes=[], output_path=tmp_path)
+    get_strategy = (
+        registry.get_json_gen_strategy if system_fixture == "k8s_system" else registry.get_command_gen_strategy
+    )
+    strategy = get_strategy(type(system), type(definition))(system, tr)
+    strategy.store_test_run()
+    data = toml.load(tmp_path / strategy.TEST_RUN_DUMP_FILE_NAME)
+    assert data["test_definition"]["git_repos"][0]["installed_path"] == str(repo_path)
+    restored = TestRunDetails.model_validate(data)
+    assert restored.test_definition.git_repos[0].installed_path == repo_path
