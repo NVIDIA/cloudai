@@ -277,7 +277,10 @@ class DSEReporter(Reporter):
             test_cases=self.test_scenario.test_runs,
         )
 
+        report_path = self.results_root / f"{self.test_scenario.name}-dse-report.html"
         if not dse_cases:
+            if report_path.parent == self.results_root:
+                report_path.unlink(missing_ok=True)
             return
 
         self.report_best_dse_config()
@@ -286,7 +289,6 @@ class DSEReporter(Reporter):
         template = jinja_env.get_template("dse-report.jinja2")
 
         report = template.render(name=self.test_scenario.name, dse_cases=dse_cases)
-        report_path = self.results_root / f"{self.test_scenario.name}-dse-report.html"
         with report_path.open("w") as f:
             f.write(report)
 

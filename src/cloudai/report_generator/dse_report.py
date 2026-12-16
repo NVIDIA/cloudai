@@ -17,14 +17,15 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 import toml
 
 from cloudai.configurator import Trajectory
-from cloudai.core import CommandGenStrategy, System, TestRun
+from cloudai.core import CommandGenStrategy, GridSearchAgent, System, TestRun
 from cloudai.models.scenario import TestRunDetails
 from cloudai.systems.slurm import SlurmJobMetadata
 
@@ -73,6 +74,7 @@ class DSECaseIterationSummary:
     best_config_toml: str
     parameter_rows: list[DSEParameterRow]
     reward_chart_data: dict[str, Any] | None
+    metric_charts: list[dict[str, Any]]
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,7 @@ class TrajectoryStep:
     step: int
     reward: float
     observation_text: str
+    metrics: dict[str, Any]
     action: dict[str, Any]
     elapsed_time_sec: int | None
     is_successful: bool
@@ -206,6 +209,35 @@ def _build_reward_chart_data(steps: list[TrajectoryStep]) -> dict[str, Any] | No
     }
 
 
+def _build_metric_charts(test_case: TestRun, steps: list[TrajectoryStep]) -> list[dict[str, Any]]:
+    space = test_case.param_space
+    if test_case.test.agent != "grid_search" or len(space) != 1:
+        return []
+
+    parameter, values = next(iter(space.items()))
+    if not all(_is_number(value) for value in values):
+        return []
+
+    series: dict[str, list[dict[str, float]]] = {}
+    for step in steps:
+        x = step.action.get(parameter)
+        if not step.is_successful or len(step.action) != 1 or not _is_number(x):
+            continue
+        for metric, y in step.metrics.items():
+            if _is_number(y):
+                series.setdefault(metric, []).append({"x": x, "y": y})
+
+    charts = []
+    for metric, points in series.items():
+        points.sort(key=lambda point: point["x"])
+        charts.append({"parameter": parameter, "metric": metric, "points": points})
+    return charts
+
+
+def _is_number(value: Any) -> TypeGuard[int | float]:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def _build_parameter_rows(param_space: dict[str, list[Any]], best_action: dict[str, Any]) -> list[DSEParameterRow]:
     rows: list[DSEParameterRow] = []
     for name, values in param_space.items():
@@ -244,14 +276,29 @@ def _build_trajectory_steps(
 
         if not isinstance(observation, list):
             observation = [observation]
+        step_dir = iteration_dir / str(step_no)
         step_run = runs_by_step.get(step_no)
+        if (
+            test_case.test.agent == "grid_search"
+            and not (step_dir / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME).is_file()
+        ):
+            step_run = None
+        metrics = {}
+        if step_run and step_run.test.agent == "grid_search" and len(observation) == len(step_run.test.agent_metrics):
+            config = GridSearchAgent.get_config_class().model_validate(step_run.test.agent_config or {})
+            metrics = {
+                name: value
+                for name, value in zip(step_run.test.agent_metrics, observation, strict=True)
+                if value != config.rewards.metric_failure
+            }
         steps.append(
             TrajectoryStep(
                 step=step_no,
                 reward=float(record.get("reward", interpretation="column")),
                 observation_text=", ".join(_format_scalar(value) for value in observation) if observation else "n/a",
+                metrics=metrics,
                 action=action,
-                elapsed_time_sec=_step_elapsed_time(iteration_dir / str(step_no)),
+                elapsed_time_sec=_step_elapsed_time(step_dir),
                 is_successful=step_run.test.was_run_successful(step_run).is_successful if step_run else False,
             )
         )
@@ -285,24 +332,27 @@ def _build_iteration_summary(
     with best_step_dump.open() as f:
         test_run_details = TestRunDetails.model_validate(toml.load(f))
 
+    metric_charts = _build_metric_charts(test_case, trajectory_steps)
     elapsed_times = [step.elapsed_time_sec for step in trajectory_steps if step.elapsed_time_sec is not None]
-    if not elapsed_times:
+    if not elapsed_times and not metric_charts:
         return None
 
-    total_observed_runtime_sec = sum(elapsed_times)
-    avg_step_duration_sec = total_observed_runtime_sec / len(elapsed_times)
     total_space = len(test_case.all_combinations)
-    projected_runtime_sec = avg_step_duration_sec * total_space
-    saved_runtime_sec = max(projected_runtime_sec - total_observed_runtime_sec, 0.0)
+    total_observed_runtime_sec = avg_step_duration_sec = saved_runtime_sec = saved_gpu_hours = None
+    if elapsed_times:
+        total_observed_runtime_sec = sum(elapsed_times)
+        avg_step_duration_sec = total_observed_runtime_sec / len(elapsed_times)
+        projected_runtime_sec = avg_step_duration_sec * total_space
+        saved_runtime_sec = max(projected_runtime_sec - total_observed_runtime_sec, 0.0)
+        saved_gpu_hours = calculate_saved_gpu_hours(
+            system=system,
+            total_runtime_sec=total_observed_runtime_sec,
+            projected_runtime_sec=projected_runtime_sec,
+            test_run_details=test_run_details,
+        )
 
     metadata = load_system_metadata(iteration_dir / str(best_step.step), results_root)
     gpu_arch_label = metadata.system.gpu_arch_type if metadata else None
-    saved_gpu_hours = calculate_saved_gpu_hours(
-        system=system,
-        total_runtime_sec=total_observed_runtime_sec,
-        projected_runtime_sec=projected_runtime_sec,
-        test_run_details=test_run_details,
-    )
     estimated_saved_cost_usd = calculate_savings(saved_gpu_hours, gpu_arch_label)
     reduction_factor = total_space / len(trajectory_steps)
 
@@ -319,6 +369,7 @@ def _build_iteration_summary(
         best_config_toml=toml.dumps(test_run_details.test_definition.model_dump(), encoder=toml.TomlPathlibEncoder()),
         parameter_rows=_build_parameter_rows(test_case.param_space, best_step.action),
         reward_chart_data=_build_reward_chart_data(trajectory_steps),
+        metric_charts=metric_charts,
     )
 
 

@@ -462,6 +462,30 @@
         Chart.defaults.color = "#5f6b65";
         Chart.defaults.borderColor = "rgba(57, 66, 78, 0.10)";
 
+        document.querySelectorAll(".js-metric-chart").forEach((canvas) => {
+            const {parameter, metric, points} = JSON.parse(document.getElementById(canvas.dataset.chartDataId).textContent);
+            const geometric = points.length > 2 && points[0].x > 0 && points[1].x > points[0].x &&
+                points.every((p, i) => i < 2 || p.x / points[i - 1].x === points[1].x / points[0].x);
+            new Chart(canvas, {
+                type: "line",
+                data: {
+                    datasets: [{label: metric, data: points, borderColor: "#568600", backgroundColor: "#568600"}]
+                },
+                options: {
+                    maintainAspectRatio: false,
+                    plugins: {legend: {display: false}},
+                    scales: {
+                        x: {
+                            type: geometric ? "logarithmic" : "linear",
+                            title: {display: true, text: geometric ? parameter + " (log scale)" : parameter}
+                        },
+                        y: {title: {display: true, text: metric}}
+                    }
+                }
+            });
+            canvas.parentElement.classList.add("is-enhanced");
+        });
+
         document.querySelectorAll(".js-reward-chart").forEach((canvas) => {
             const dataNode = document.getElementById(canvas.dataset.chartDataId);
             if (!dataNode) {
@@ -671,6 +695,27 @@
                         </details>
                         {% endif %}
                     </div>
+
+                    {% set case_index = loop.index0 %}
+                    {% for chart in summary.metric_charts %}
+                    {% set chart_id = "metric-chart-data-" ~ case_index ~ "-" ~ loop.index0 %}
+                    <div class="dse-box">
+                        <h3>{{ chart.metric }} by {{ chart.parameter }}</h3>
+                        <div class="chart-shell">
+                            <canvas class="js-metric-chart" data-chart-data-id="{{ chart_id }}"
+                                    aria-label="{{ chart.metric }} by {{ chart.parameter }}"></canvas>
+                        </div>
+                        <script type="application/json" id="{{ chart_id }}">{{ chart | tojson }}</script>
+                        <table class="space-table chart-fallback">
+                            <thead><tr><th>{{ chart.parameter }}</th><th>{{ chart.metric }}</th></tr></thead>
+                            <tbody>
+                            {% for point in chart.points %}
+                                <tr><td>{{ point.x }}</td><td>{{ point.y }}</td></tr>
+                            {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    {% endfor %}
 
                     <div class="dse-box">
                         <h3>Reward Over Steps</h3>

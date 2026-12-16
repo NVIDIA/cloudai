@@ -16,11 +16,14 @@
 
 
 import csv
+import json
 import math
 
 import pytest
+import toml
 
 import cloudai.configurator.trajectory as trajectory_module
+from cloudai.core import CommandGenStrategy
 from cloudai.report_generator.dse_report import build_dse_summaries
 
 
@@ -153,3 +156,75 @@ def test_report_preserves_reader_edge_cells(
         else:
             assert chart["rewards"] == [expected_reward]
     assert source.read_bytes() == original
+
+
+def test_grid_reports_observations_by_action_without_step_timings(recorded_reader_report):
+    reporter, directory = recorded_reader_report
+    case = reporter.test_scenario.test_runs[0]
+    case.test.extra_env_vars = {}
+    case.test.agent_metrics = ["latency", "bandwidth"]
+    case.test.cmd_args.ngpus = [8, 2, 4, 16, 32, 64]
+    for step, ngpus in enumerate(case.test.cmd_args.ngpus):
+        (directory / str(step) / "slurm-job.toml").unlink(missing_ok=True)
+        path = directory / str(step) / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME
+        dump = toml.load(path)
+        dump["test_definition"]["extra_env_vars"] = {}
+        dump["test_definition"]["cmd_args"]["ngpus"] = ngpus
+        dump["test_definition"]["agent_metrics"] = ["bandwidth", "latency"]
+        dump["test_definition"]["agent_config"] = {"rewards": {"metric_failure": -99}}
+        path.write_text(toml.dumps(dump))
+    (directory / "3" / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME).unlink()
+    for step in (3, 4, 5):
+        (directory / str(step) / "stdout.txt").write_bytes((directory / "1" / "stdout.txt").read_bytes())
+    reporter.trs.clear()
+    reporter.load_test_runs()
+    with (directory / trajectory_module.Trajectory.file_name).open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        writer.writerow([0, {"ngpus": 8}, 9, [0.00012345, 7]])
+        writer.writerow([1, {"ngpus": 2}, 5, [0.00012346, 1]])
+        writer.writerow([2, {"ngpus": 4}, -1, [0, 0]])
+        writer.writerow([3, {"ngpus": 16}, 3, [6, 11]])
+        writer.writerow([4, {"ngpus": 32}, 4, [12]])
+        writer.writerow([5, {"ngpus": 64}, 0, [-99, 0]])
+
+    (summary,) = build_dse_summaries(reporter.system, reporter.results_root, reporter.trs, [case])
+
+    assert summary.observed_runtime == "n/a"
+    assert summary.metric_charts == [
+        {"parameter": "ngpus", "metric": "bandwidth", "points": [{"x": 2, "y": 0.00012346}, {"x": 8, "y": 0.00012345}]},
+        {"parameter": "ngpus", "metric": "latency", "points": [{"x": 2, "y": 1}, {"x": 8, "y": 7}, {"x": 64, "y": 0}]},
+    ]
+
+    reporter.trs.clear()
+    reporter.generate()
+    html = (reporter.results_root / "reader-scenario-dse-report.html").read_text()
+    charts = [
+        json.loads(script.split(">", 1)[1].split("</script>", 1)[0])
+        for script in html.split('<script type="application/json" id="metric-chart-data-')[1:]
+    ]
+    assert charts == summary.metric_charts
+
+
+@pytest.mark.parametrize("agent, second_axis", [("random", False), ("grid_search", True)])
+def test_report_keeps_reward_only_for_adaptive_or_multidimensional_search(recorded_reader_report, agent, second_axis):
+    reporter, directory = recorded_reader_report
+    case = reporter.test_scenario.test_runs[0]
+    case.test.cmd_args.ngpus = [1, 2]
+    if not second_axis:
+        case.test.extra_env_vars = {}
+    action: dict[str, int | str] = {"ngpus": 1}
+    if second_axis:
+        action["extra_env_vars.VAR1"] = "value1"
+    case.test.agent = agent
+    reporter.trs[0].test.agent = agent
+    with (directory / trajectory_module.Trajectory.file_name).open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        writer.writerow([0, action, 5, [10]])
+
+    (summary,) = build_dse_summaries(reporter.system, reporter.results_root, reporter.trs, [case])
+
+    assert summary.metric_charts == []
+    assert summary.reward_chart_data is not None
+    assert summary.reward_chart_data["rewards"] == [5]

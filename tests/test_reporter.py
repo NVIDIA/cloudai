@@ -887,6 +887,7 @@ def test_dse_reporter(
                 ],
             },
         ],
+        "metric_charts": [],
         "reward_chart_data": {
             "labels": [0, 1, 2],
             "rewards": [-10.0, -5.0, -7.0],
@@ -953,3 +954,16 @@ def test_best_config_export_uses_shared_integrity_boundary(recorded_reader_repor
         with pytest.raises(trajectory_module.TrajectoryLoadError):
             reporter.report_best_dse_config()
     assert {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()} == original
+
+
+def test_dse_reporter_removes_stale_html_after_last_trajectory_disappears(recorded_reader_report):
+    reporter: DSEReporter
+    reporter, directory = recorded_reader_report
+    report = reporter.results_root / f"{reporter.test_scenario.name}-dse-report.html"
+    reporter.generate()
+    assert report.is_file()
+
+    (directory / trajectory_module.Trajectory.file_name).unlink()
+    reporter.generate()
+
+    assert not report.exists()
