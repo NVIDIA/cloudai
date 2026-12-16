@@ -461,6 +461,8 @@ def write_sbatch(strategy: SlurmCommandGenStrategy) -> list[str]:
 
 @pytest.mark.parametrize("telemetry", [{}, {"nvidia_smi": NvidiaSmiTelemetryConfig(counters=["power.draw"])}])
 def test_sbatch_is_unchanged_without_enabled_telemetry(strategy_fixture: SlurmCommandGenStrategy, telemetry: dict):
+    # The job name holds the current second, which may change between the two scripts.
+    strategy_fixture.job_name = lambda: "job"
     baseline = write_sbatch(strategy_fixture)
     strategy_fixture.test_run.telemetry = telemetry
 
@@ -565,15 +567,23 @@ def test_each_telemetry_table_has_its_own_sampler(strategy_fixture: SlurmCommand
 
 
 @pytest.mark.parametrize(
-    "workload,exit_code,steps_listed,scancel_works",
+    "workload,exit_code,steps_listed,scancel_works,unlisted_sampler",
     [
-        ("srun workload", 0, True, True),
-        ("(exit 5)", 5, True, True),
-        ("srun workload\nexit 3", 3, True, True),
-        ("(exit 5)", 5, False, True),
-        ("(exit 5)", 5, True, False),
+        ("srun workload", 0, True, True, False),
+        ("(exit 5)", 5, True, True, False),
+        ("srun workload\nexit 3", 3, True, True, False),
+        ("(exit 5)", 5, False, True, False),
+        ("(exit 5)", 5, True, False, False),
+        ("(exit 5)", 5, True, True, True),
     ],
-    ids=["success", "failure", "exit in the workload block", "steps cannot be listed", "scancel fails"],
+    ids=[
+        "success",
+        "failure",
+        "exit in the workload block",
+        "steps cannot be listed",
+        "scancel fails",
+        "a sampler step is not listed",
+    ],
 )
 def test_generated_script_closes_the_window_and_keeps_the_exit_code(
     strategy_fixture: SlurmCommandGenStrategy,
@@ -582,9 +592,13 @@ def test_generated_script_closes_the_window_and_keeps_the_exit_code(
     exit_code: int,
     steps_listed: bool,
     scancel_works: bool,
+    unlisted_sampler: bool,
 ):
     tr = strategy_fixture.test_run
     tr.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
+    if unlisted_sampler:
+        # A second sampler whose step the squeue stand-in below never lists.
+        tr.telemetry["gpus"] = NvidiaSmiTelemetryConfig(type="nvidia_smi", enable=True, counters=["utilization.gpu"])
     strategy_fixture._write_sbatch_script(workload)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -594,8 +608,9 @@ def test_generated_script_closes_the_window_and_keeps_the_exit_code(
     srun.write_text(
         "#!/bin/bash\n"
         'for arg in "$@"; do case "$arg" in --output=*node-%N.csv) out="${arg#--output=}"; '
-        'echo sample > "${out/\\%N/node1}"; echo sample > "${out/\\%N/node2}";; esac; done\n'
-        f'if [ -n "$out" ]; then echo $$ > {tmp_path}/sampler.pid; exec sleep 60; fi\n'
+        'echo sample > "${out/\\%N/node1}"; echo sample > "${out/\\%N/node2}";; '
+        '--job-name=*) name="${arg#--job-name=cloudai-telemetry-}";; esac; done\n'
+        f'if [ -n "$out" ]; then echo $$ > {tmp_path}/$name.pid; exec sleep 60; fi\n'
     )
     srun.chmod(0o755)
     squeue = bin_dir / "squeue"
@@ -604,7 +619,7 @@ def test_generated_script_closes_the_window_and_keeps_the_exit_code(
     squeue.chmod(0o755)
     scancel = bin_dir / "scancel"
     # Stands in for scancel: ends the sampler step, or fails and leaves it running.
-    end_step = f"kill $(cat {tmp_path}/sampler.pid)" if scancel_works else "exit 1"
+    end_step = f"kill $(cat {tmp_path}/nvidia_smi.pid)" if scancel_works else "exit 1"
     scancel.write_text(f'#!/bin/bash\necho "$@" > {tmp_path}/scancelled\n{end_step}\n')
     scancel.chmod(0o755)
 
@@ -627,6 +642,17 @@ def test_generated_script_closes_the_window_and_keeps_the_exit_code(
         "node-node1.csv",
         "node-node2.csv",
     ]
+
+
+def test_telemetry_cleanup_path_is_quoted(strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path):
+    tr = strategy_fixture.test_run
+    tr.output_path = tmp_path / "run[1]"
+    tr.output_path.mkdir()
+    tr.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, counters=["power.draw"])}
+
+    lines = write_sbatch(strategy_fixture)
+
+    assert f"rm -rf '{tr.output_path.absolute()}/telemetry'" in lines
 
 
 def test_telemetry_sampler_follows_nodelist_and_extra_srun_args(slurm_system: SlurmSystem, testrun_fixture: TestRun):

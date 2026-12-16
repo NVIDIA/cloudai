@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import logging
+import shlex
 from abc import abstractmethod
 from datetime import datetime
 from importlib.metadata import version
@@ -425,7 +426,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
             "# Telemetry: sample counters on every node, in the background, until the end of this script."
             if live
             else "# Telemetry: record when the workload starts and ends.",
-            f"rm -rf {telemetry_path}",  # never read counters left by an earlier run
+            f"rm -rf {shlex.quote(str(telemetry_path))}",  # never read counters left by an earlier run
             f"mkdir -p {' '.join(str(output_dir) for output_dir in output_dirs or [telemetry_path])}",
             f'echo "num_nodes = {num_nodes}" > {window_path}',
             # Keeps the exit code of the command before it, so it can follow the workload.
@@ -481,12 +482,12 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
             cancel_steps = "scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null"
             lines.extend(
                 [
-                    # The samplers never end on their own. Ask Slurm to end their steps; if the steps cannot be
-                    # listed or cancelled, signal the sruns instead, which makes each srun end its step.
+                    # The samplers never end on their own. Ask Slurm to end their steps, then signal every srun
+                    # as well, which makes it end its step: a step may be missing from the list or not be
+                    # cancelled, and the script must not wait for a sampler that was never asked to stop.
                     f"CLOUDAI_TELEMETRY_STEPS=$({sampler_steps})",
-                    f'if [ -z "$CLOUDAI_TELEMETRY_STEPS" ] || ! {cancel_steps}; then',
-                    '    kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
-                    "fi",
+                    f'[ -n "$CLOUDAI_TELEMETRY_STEPS" ] && {cancel_steps}',
+                    'kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
                     # The sruns return once their steps are gone, which is when the sample files are complete.
                     'wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
                 ]
