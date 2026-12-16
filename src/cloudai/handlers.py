@@ -364,7 +364,7 @@ def execute_experiment(
             successful = handle_dse_job(runner) == 0
         else:
             logging.error("Mixing DSE and non-DSE jobs is not allowed.")
-        return successful
+        return successful and not runner.runner.shutting_down
     finally:
         with cancellation_lock:
             active = False

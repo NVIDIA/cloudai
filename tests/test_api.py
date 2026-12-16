@@ -195,6 +195,7 @@ def test_run_experiment(
     assert signal.getsignal(signal.SIGINT) == signal_handler
 
     if expected_status == "failed":
+        assert experiment.tests[0].runs[0].error_message == "test failed"
         results_root = pathlib.Path(experiment.path)
         local = cloudai.models.output.Experiment.model_validate_json((results_root / "experiment.json").read_text())
         with tarfile.open(f"{results_root}.tgz", "r:gz") as tar:

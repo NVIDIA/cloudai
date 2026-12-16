@@ -59,6 +59,7 @@ class StandaloneRunner(BaseRunner):
             path=str(tr.output_path.absolute()),
             jobid=str(job.id),
             status=status,
+            error_message=result.error_message if result is not None and not result.is_successful else "",
             metrics=metrics,
             start=standalone_job.start,
             finish=standalone_job.finish,

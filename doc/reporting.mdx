@@ -40,7 +40,7 @@ CloudAI writes `experiment.json` in each scenario's results directory.
 | --- | --- |
 | Scenario | Scenario details, system name, submitting username (`user`), and `tests`. |
 | Test case | Execution records in `runs` and recorded metrics. |
-| Run | Iteration or DSE-step number, process/job ID, status, timing, result path, and workload metrics. |
+| Run | Iteration or DSE-step number, process/job ID, status, failure details (`error_message`), timing, result path, and workload metrics. |
 
 - Slurm uses the cluster-reported system name.
 - Older files or failed username lookups have an empty `user`; lookup failures log a warning.
@@ -48,7 +48,8 @@ CloudAI writes `experiment.json` in each scenario's results directory.
 - `unknown` status means the outcome could not be determined.
 - Dry runs record scenario and case details without launching workloads.
 
-Terminal and HTML scenario summaries use the individual run statuses saved in `experiment.json`.
+Terminal and HTML scenario summaries use the individual run statuses and failure details saved in `experiment.json`.
+Older snapshots without `error_message` have empty failure details.
 A cancelled experiment can contain both completed and cancelled runs; executions absent from the saved
 snapshot appear as `UNKNOWN`. If `experiment.json` is missing or cannot be read, these summaries fall
 back to workload output checks.

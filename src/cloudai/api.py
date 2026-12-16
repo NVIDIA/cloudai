@@ -76,9 +76,12 @@ def run_experiment(
     prevents remaining tests, iterations, and DSE trials from starting. A job
     whose submission is already in progress is terminated once it is tracked.
     Installation already in progress is allowed to finish; cancellation before
-    installation skips it. The call waits for terminated jobs to be reaped and
-    reports to be generated, then returns status "cancelled" unless a recorded
-    test failure takes precedence. Setup errors still raise exceptions.
+    installation skips it. The call waits for reports to be generated, then
+    returns status "cancelled" unless a recorded test failure takes precedence.
+    Ordinary execution also waits for terminated jobs to be reaped. With
+    single_sbatch=True, return does not confirm that the allocation has stopped;
+    check its terminal state in Slurm before reusing resources. Setup errors
+    still raise exceptions.
 
     cancel() may be called from another thread and more than once; calls are
     serialized and may repeat termination requests. Scheduler errors propagate

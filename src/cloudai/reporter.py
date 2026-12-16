@@ -53,13 +53,13 @@ class ReportItem:
     @classmethod
     def from_test_runs(cls, test_runs: list[TestRun], results_root: Path) -> list["ReportItem"]:
         report_items: list[ReportItem] = []
-        saved_statuses: dict[Path, cloudai.models.output.Status] | None = None
+        saved_runs: dict[Path, cloudai.models.output.Run] | None = None
         experiment_file = results_root / "experiment.json"
         if experiment_file.exists():
             try:
                 experiment = cloudai.models.output.Experiment.model_validate_json(experiment_file.read_text())
-                saved_statuses = {
-                    (results_root / Path(run.path).relative_to(experiment.path)).absolute(): run.status
+                saved_runs = {
+                    (results_root / Path(run.path).relative_to(experiment.path)).absolute(): run
                     for test in experiment.tests
                     for run in test.runs
                 }
@@ -71,8 +71,10 @@ class ReportItem:
                 ri.logs_path = f"./{tr.output_path.relative_to(results_root)}"
             if metadata := load_system_metadata(tr.output_path, results_root):
                 ri.nodes = metadata.slurm.node_list
-            if saved_statuses is not None:
-                ri.status = saved_statuses.get(tr.output_path.absolute(), "unknown")
+            if saved_runs is not None:
+                if saved_run := saved_runs.get(tr.output_path.absolute()):
+                    ri.status = saved_run.status
+                    ri.error_message = saved_run.error_message
                 if ri.status in ("completed", "failed"):
                     ri.is_successful = ri.status == "completed"
             else:

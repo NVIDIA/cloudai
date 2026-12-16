@@ -537,6 +537,7 @@ def test_scenario_report_uses_saved_run_statuses(
                         path=str(saved_root / benchmark_tr.name / str(iteration)),
                         jobid=str(iteration),
                         status=status,
+                        error_message="workload failed <details>" if status == "failed" else "",
                     )
                     for iteration, status in enumerate(("completed", saved_status))
                 ],
@@ -556,6 +557,9 @@ def test_scenario_report_uses_saved_run_statuses(
     report_html = (slurm_system.output_path / "scenario.html").read_text()
     assert "PASSED" in report_html  # The completed iteration stays completed despite experiment cancellation.
     assert expected_label in report_html
+    if saved_status == "failed":
+        assert "workload failed &lt;details&gt;" in report_html
+        assert "workload failed <details>" in caplog.text
     assert "UNKNOWN" in report_html  # An execution absent from the snapshot has no known outcome.
     assert caplog.text.count("PASSED") == 1 + int(saved_status == "completed")
     assert expected_label in caplog.text

@@ -57,9 +57,11 @@ CloudAI requests termination as soon as the submitted job is tracked.
 
 Cancellation before workload installation skips installation. Installation already in progress
 finishes before execution stops; `cancel()` does not interrupt installation commands.
-`run_experiment()` waits for terminated jobs to be reaped and reports to be generated, then returns
-an experiment with status `cancelled`. A recorded test failure takes precedence and keeps the
-experiment status `failed`. Configuration and setup errors still raise exceptions.
+`run_experiment()` waits for reports to be generated, then returns an experiment with status `cancelled`.
+Ordinary execution also waits for terminated jobs to be reaped. With `single_sbatch=True`, returning
+does not confirm that the allocation has stopped; check its terminal state in Slurm before reusing resources.
+A recorded test failure takes precedence and keeps the experiment status `failed`.
+Configuration and setup errors still raise exceptions.
 
 You may call `cancel()` more than once. Calls are serialized and may repeat termination requests;
 scheduler errors propagate to the caller of `cancel()`. The callback becomes a no-op after execution
