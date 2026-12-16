@@ -205,6 +205,10 @@ class NcclTestPerformanceReportGenerationStrategy(NcclTestReportGenerationStrate
         report_tool.finalize_report(Path("cloudai_nccl_test_bokeh_report.html"))
 
     def get_metric(self, metric: str) -> MetricValue:
+        if metric in {"max-busbw-in-place", "max-busbw-out-of-place"} and not (
+            self.test_run.test.was_run_successful(self.test_run).is_successful
+        ):
+            return METRIC_ERROR
         df: pd.DataFrame = self._extract_data()
         if df.empty:
             return METRIC_ERROR

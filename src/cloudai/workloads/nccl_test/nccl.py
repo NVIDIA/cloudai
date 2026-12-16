@@ -22,6 +22,8 @@ import cloudai.metrics
 from cloudai.core import DockerImage, Installable, JobStatusResult, System, TestRun
 from cloudai.models.workload import CmdArgs, TestDefinition
 
+MPI_FAILURE_MARKER = "failure-marker.txt"
+
 
 class NCCLCmdArgs(CmdArgs):
     """NCCL test command arguments."""
@@ -157,6 +159,9 @@ class NCCLTestDefinition(TestDefinition):
         return [self.docker_image, self.predictor] if self.predictor else [self.docker_image]
 
     def was_run_successful(self, tr: TestRun) -> JobStatusResult:
+        failure_marker = tr.output_path / MPI_FAILURE_MARKER
+        if self.standalone_mpi and failure_marker.is_file():
+            return JobStatusResult(is_successful=False, error_message=failure_marker.read_text().strip())
         stdout_path = tr.output_path / "stdout.txt"
         if stdout_path.is_file():
             with stdout_path.open("r") as file:

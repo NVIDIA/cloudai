@@ -255,6 +255,7 @@ def nccl_tr(tmp_path: Path) -> TestRun:
      1000000       1000000     float     sum      -1    1.11   10.10   20.20      0    1.12   10.11   20.21      0
      2000000       2000000     float     sum      -1    2.22   20.20   30.30      0    2.23   20.21   30.31      0
      12000000      12000000     float     sum      -1   13.13  120.30  130.40      0   13.14  120.31  130.41      0
+# Out of bounds values : 0 OK
 # Avg bus bandwidth    : 111.111
 """
     (tr.output_path / "stdout.txt").write_text(stdout_content)

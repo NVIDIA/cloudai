@@ -120,6 +120,15 @@ def test_peak_bandwidth(
     assert report_strategy.get_metric(metric) == expected
 
 
+@pytest.mark.parametrize("metric", ["max-busbw-in-place", "max-busbw-out-of-place"])
+def test_peak_bandwidth_rejects_partial_stdout(
+    report_strategy: NcclTestPerformanceReportGenerationStrategy, nccl_tr: TestRun, metric: str
+) -> None:
+    stdout = nccl_tr.output_path / "stdout.txt"
+    stdout.write_text(stdout.read_text().split("# Out of bounds values")[0])
+    assert report_strategy.get_metric(metric) is METRIC_ERROR
+
+
 def test_get_metric_returns_metric_error_for_malformed_numeric_row(
     report_strategy: NcclTestPerformanceReportGenerationStrategy, nccl_tr: TestRun
 ) -> None:

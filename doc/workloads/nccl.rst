@@ -80,6 +80,10 @@ named by ``subtest_name`` and compatible libraries. Global and per-trial
 environment settings are forwarded to MPI ranks. DSE uses the same NCCL
 stdout and metric extraction as the containerized workload.
 
+Peak bus bandwidth metrics require a completed NCCL test. A truncated run
+or a nonzero standalone MPI launcher exit yields a metric error, even if
+the benchmark printed bandwidth rows before it stopped.
+
 API Documentation
 ---------------------------------
 
