@@ -196,10 +196,17 @@ class SingleSbatchRunner(SlurmRunner):
                 tr.output_path = self.get_job_output_path(tr)
                 yield tr
 
+    def _warn_if_telemetry_enabled(self) -> None:
+        sources = [tr.telemetry for tr in self.test_scenario.test_runs]
+        enabled = sorted({name for tables in sources for name, config in tables.items() if config.enable})
+        if enabled:
+            logging.warning(f"Telemetry ({', '.join(enabled)}) is enabled, but single-sbatch mode does not collect it.")
+
     def run(self):
         if self.shutting_down:
             return
 
+        self._warn_if_telemetry_enabled()
         self.scenario_root.mkdir(parents=True, exist_ok=True)
         tr = self.test_scenario.test_runs[0]
         job = self._submit_test(tr)
