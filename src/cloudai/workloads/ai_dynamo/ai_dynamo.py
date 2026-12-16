@@ -486,6 +486,31 @@ class LMCacheController(BaseModel):
     cmd: str
 
 
+class LMCacheMP(BaseModel):
+    """Node-local LMCache multiprocess server for Slurm vLLM workers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    port: int = Field(default=5555, ge=1, le=65535)
+    http_port: int = Field(default=8088, ge=1, le=65535)
+    readiness_timeout: int = Field(default=120, gt=0)
+    p2p: bool = False
+    coordinator_port: int = Field(default=9300, ge=1, le=65535)
+    p2p_port: int = Field(default=8555, ge=1, le=65535)
+    server_args: list[str] = Field(default_factory=list)
+    l2_adapters: list[dict[str, Any]] = Field(default_factory=list)
+    l2_store_policy: str | None = None
+    l2_prefetch_policy: str | None = None
+
+    @model_validator(mode="after")
+    def validate_ports(self):
+        if self.port == self.http_port:
+            raise ValueError("MP server and HTTP ports must differ")
+        if self.p2p and len({self.port, self.http_port, self.coordinator_port, self.p2p_port}) != 4:
+            raise ValueError("MP server, HTTP, coordinator and P2P ports must differ")
+        return self
+
+
 class AIDynamoCmdArgs(CmdArgs):
     """Arguments for AI Dynamo."""
 
@@ -502,12 +527,19 @@ class AIDynamoCmdArgs(CmdArgs):
     dynamo: AIDynamoArgs
     hicache: dict | None = None
     lmcache: dict | None = None
+    lmcache_mp: LMCacheMP | None = None
     lmcache_controller: LMCacheController | None = None
     genai_perf: GenAIPerf = Field(default_factory=GenAIPerf)
     aiperf: AIPerf = Field(default_factory=AIPerf)
     aiperf_phases: list[AIPerfPhase] | None = None
     aiperf_accuracy: AIPerfAccuracy | None = None
     workloads: str = "genai_perf.sh"
+
+    @model_validator(mode="after")
+    def validate_lmcache_mp(self):
+        if self.lmcache_mp and (self.dynamo.backend != "vllm" or self.lmcache is not None or self.lmcache_controller):
+            raise ValueError("lmcache_mp requires vLLM without legacy lmcache or lmcache_controller configuration")
+        return self
 
     def resolve_aiperf_phase(self, phase: AIPerfPhase) -> AIPerf:
         """Apply phase overrides using the execution artifact paths."""
@@ -589,6 +621,9 @@ class AIDynamoTestDefinition(TestDefinition, inference_report.InferenceReportPro
 
     success_marker: str = "success-marker.txt"
     failure_marker: str = "failure-marker.txt"
+
+    def is_dse_excluded_arg(self, path: str) -> bool:
+        return path in {"lmcache_mp.server_args", "lmcache_mp.l2_adapters"} or super().is_dse_excluded_arg(path)
 
     _TTFT_NAMES: ClassVar[tuple[str, ...]] = ("Time To First Token (ms)", "Time to First Token (ms)")
     _TPOT_NAMES: ClassVar[tuple[str, ...]] = ("Inter Token Latency (ms)",)
