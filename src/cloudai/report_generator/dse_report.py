@@ -63,6 +63,7 @@ class DSECaseIterationSummary:
     """Summary for DSE case iteration."""
 
     name: str
+    show_in_report: bool
     saved_time: str
     saved_gpu_hours: str
     saved_usd: str
@@ -207,9 +208,10 @@ def _is_number(value: Any) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
 
-def _build_metric_charts(test_case: TestRun, steps: list[TrajectoryStep], runs: dict[int, TestRun]) -> list[dict]:
-    space = test_case.param_space
-    if test_case.test.agent != "grid_search" or len(space) != 1:
+def _build_metric_charts(
+    space: dict[str, list[Any]], steps: list[TrajectoryStep], runs: dict[int, TestRun]
+) -> list[dict]:
+    if len(space) != 1:
         return []
     parameter, values = next(iter(space.items()))
     if not all(map(_is_number, values)):
@@ -297,7 +299,6 @@ def _build_iteration_summary(
     iteration: int,
     iteration_dir: Path,
     test_runs: list[TestRun],
-    include_untimed: bool,
 ) -> DSECaseIterationSummary | None:
     runs = {tr.step: tr for tr in test_runs if (tr.output_path / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME).is_file()}
     trajectory_steps = _build_trajectory_steps(iteration_dir, test_case, runs)
@@ -317,14 +318,13 @@ def _build_iteration_summary(
     with best_step_dump.open() as f:
         test_run_details = TestRunDetails.model_validate(toml.load(f))
 
-    metric_charts = _build_metric_charts(test_case, trajectory_steps, runs)
+    space = test_case.param_space
+    metric_charts = _build_metric_charts(space, trajectory_steps, runs) if test_case.test.agent == "grid_search" else []
     elapsed_times = [step.elapsed_time_sec for step in trajectory_steps if step.elapsed_time_sec is not None]
-    if not elapsed_times and not metric_charts and not include_untimed:
-        return None
 
     total_observed_runtime_sec = sum(elapsed_times)
     avg_step_duration_sec = total_observed_runtime_sec / len(elapsed_times) if elapsed_times else None
-    total_space = len(test_case.all_combinations)
+    total_space = math.prod(map(len, space.values())) if space else 0
     projected_runtime_sec = avg_step_duration_sec * total_space if avg_step_duration_sec is not None else None
     saved_runtime_sec = (
         max(projected_runtime_sec - total_observed_runtime_sec, 0.0) if projected_runtime_sec is not None else None
@@ -343,6 +343,7 @@ def _build_iteration_summary(
 
     return DSECaseIterationSummary(
         name=f"{test_case.name}-{iteration}",
+        show_in_report=bool(elapsed_times or metric_charts),
         saved_time=format_duration(saved_runtime_sec),
         saved_gpu_hours=format_float(saved_gpu_hours, 2),
         saved_usd=format_money(estimated_saved_cost_usd),
@@ -355,7 +356,7 @@ def _build_iteration_summary(
         best_config_toml=toml.dumps(test_run_details.test_definition.model_dump(), encoder=toml.TomlPathlibEncoder())
         if best_step
         else "",
-        parameter_rows=_build_parameter_rows(test_case.param_space, best_step.action if best_step else {}),
+        parameter_rows=_build_parameter_rows(space, best_step.action if best_step else {}),
         reward_chart_data=_build_reward_chart_data(trajectory_steps, best_step),
         metric_charts=metric_charts,
     )
@@ -395,9 +396,8 @@ def build_dse_summaries(
                 iteration=iteration,
                 iteration_dir=case_root / str(iteration),
                 test_runs=dse_iteration_runs,
-                include_untimed=include_untimed,
             )
-            if summary is not None:
+            if summary and (include_untimed or summary.show_in_report):
                 result.append(summary)
 
     return result

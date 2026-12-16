@@ -213,6 +213,13 @@ def test_grid_report_with_missing_rewards_preserves_measured_metrics(untimed_gri
         assert not export.exists()
         assert '<pre id="best-config-text-' not in html
         assert 'class="value-pill value-pill--selected"' not in html
+        export.write_text("previous = true")
+        reporter.generate()
+        assert export.read_text() == "previous = true"
+        assert (
+            "Any existing best-config TOML is from an earlier export"
+            in (reporter.results_root / "reader-scenario-dse-report.html").read_text()
+        )
     else:
         assert toml.load(export)["cmd_args"]["ngpus"] == 2
         assert 'class="value-pill value-pill--selected">2<' in html
@@ -285,3 +292,14 @@ def test_report_keeps_reward_only_for_adaptive_or_multidimensional_search(record
     assert summary.metric_charts == []
     assert summary.reward_chart_data is not None
     assert summary.reward_chart_data["rewards"] == [5]
+
+
+def test_summary_counts_search_space_without_enumerating_trials(recorded_reader_report, monkeypatch):
+    reporter, _ = recorded_reader_report
+    case = reporter.test_scenario.test_runs[0]
+    case.test.extra_env_vars = {f"VAR{i}": ["a", "b"] for i in range(30)}
+    monkeypatch.setattr(type(case), "all_combinations", property(lambda _: pytest.fail("materialized all trials")))
+
+    (summary,) = build_dse_summaries(reporter.system, reporter.results_root, reporter.trs, [case])
+
+    assert summary.efficiency_steps == "12 / 1,073,741,824 steps"

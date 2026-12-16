@@ -265,7 +265,7 @@ class DSEReporter(Reporter):
     def templates_dir(self) -> Path:
         return Path(__file__).parent / "util"
 
-    def _summaries(self, *, include_untimed: bool = False) -> list[DSECaseIterationSummary]:
+    def _summaries(self) -> list[DSECaseIterationSummary]:
         self.trs.clear()
         self.load_test_runs()
         return build_dse_summaries(
@@ -273,7 +273,7 @@ class DSEReporter(Reporter):
             results_root=self.results_root,
             loaded_test_runs=self.trs,
             test_cases=self.test_scenario.test_runs,
-            include_untimed=include_untimed,
+            include_untimed=True,
         )
 
     def _safe_report_path(self, path: Path) -> bool:
@@ -283,14 +283,15 @@ class DSEReporter(Reporter):
         return True
 
     def generate(self) -> None:
-        dse_cases = self._summaries()
+        summaries = self._summaries()
+        self._write_best_configs(summaries)
+        dse_cases = [case for case in summaries if case.show_in_report]
         if not dse_cases:
             return
 
         report_path = self.results_root / f"{self.test_scenario.name}-dse-report.html"
         if not self._safe_report_path(report_path):
             return
-        self._write_best_configs(dse_cases)
 
         jinja_env = jinja2.Environment(loader=jinja2.FileSystemLoader(self.templates_dir), autoescape=True)
         template = jinja_env.get_template("dse-report.jinja2")
@@ -306,7 +307,7 @@ class DSEReporter(Reporter):
 
     def report_best_dse_config(self):
         """Persist the highest-reward configuration for each DSE test case iteration."""
-        self._write_best_configs(self._summaries(include_untimed=True))
+        self._write_best_configs(self._summaries())
 
     def _write_best_configs(self, cases: list[DSECaseIterationSummary]) -> None:
         for case in cases:

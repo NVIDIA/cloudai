@@ -667,6 +667,8 @@
                             </summary>
                             <pre id="best-config-text-{{ loop.index0 }}">{{ summary.best_config_toml }}</pre>
                         </details>
+                        {% else %}
+                        <p>No successful trial has a finite reward. Any existing best-config TOML is from an earlier export.</p>
                         {% endif %}
                     </div>
 
@@ -695,7 +697,7 @@
 
                     <div class="dse-box">
                         <h3>Reward Over Steps</h3>
-                        {% if summary.reward_chart_data and summary.reward_chart_data.best_index is not none %}
+                        {% if summary.reward_chart_data.best_index is not none %}
                             <div class="chart-shell">
                                 <canvas
                                     class="js-reward-chart"

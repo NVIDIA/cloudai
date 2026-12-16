@@ -33,9 +33,10 @@ To list all available reports, users can use `cloudai list-reports`. Use verbose
 When `agent = "grid_search"` sweeps a single numeric parameter, open `<scenario>-dse-report.html` to see
 each recorded `agent_metrics` value plotted against that parameter. For example, a message-size sweep can
 show bandwidth and latency separately even when only bandwidth determines the reward.
-Each iteration has its own plots. A missing reward does not hide a valid measurement. If no reward
-is finite, the report shows the available measurements without selecting a best configuration.
-Use `generate-report` to rebuild the plots from saved results.
+Each iteration has its own plots. A missing reward does not hide a valid measurement. If no successful
+trial has a finite reward, the report selects no winner. Any existing best-config TOML is from an earlier export.
+Use `generate-report` to rebuild the plots from saved results. This replaces the HTML with the data
+currently available. Save a copy first if you need timing or savings figures after removing timing files.
 
 <Anchor id="unified-experiment-output" />
 

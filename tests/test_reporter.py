@@ -870,6 +870,7 @@ def test_dse_reporter(
         "efficiency_ratio": "~1.3x",
         "efficiency_steps": "3 / 4 steps",
         "best_config_path": slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml",
+        "show_in_report": True,
         "best_config_toml": toml.dumps(
             TestRunDetails.from_test_run(best_tr, "", "").test_definition.model_dump(mode="json")
         ),
@@ -991,7 +992,7 @@ def test_dse_reporter_preserves_html_when_trajectory_or_dse_configuration_is_rem
 @pytest.mark.parametrize("path", ["../reader", "linked/reader", "reader"])
 def test_dse_reporter_protects_external_files_with_and_without_dse_cases(recorded_reader_report, path):
     reporter: DSEReporter
-    reporter, _ = recorded_reader_report
+    reporter, directory = recorded_reader_report
     reporter.test_scenario.name = path
     root = reporter.results_root
     outside = root.parent / "reader-dse-report.html"
@@ -1001,6 +1002,7 @@ def test_dse_reporter_protects_external_files_with_and_without_dse_cases(recorde
 
     reporter.generate()
     assert outside.read_text() == "preserve"
+    assert (directory / f"{reporter.test_scenario.test_runs[0].name}.toml").is_file()
     reporter.test_scenario.test_runs.clear()
     reporter.generate()
     assert outside.read_text() == "preserve"
@@ -1024,3 +1026,17 @@ def test_dse_reporter_skips_linked_best_config_in_later_iteration(recorded_reade
 
     assert (directory / f"{case.name}.toml").is_file()
     assert outside.read_text() == "preserve"
+
+
+def test_dse_reporter_exports_untimed_winner_without_a_visible_chart(recorded_reader_report):
+    reporter: DSEReporter
+    reporter, directory = recorded_reader_report
+    case = reporter.test_scenario.test_runs[0]
+    case.test.cmd_args.ngpus = [1, 2]
+    for step in (0, 1):
+        (directory / str(step) / "slurm-job.toml").unlink()
+
+    reporter.generate()
+
+    assert (directory / f"{case.name}.toml").is_file()
+    assert not (reporter.results_root / f"{reporter.test_scenario.name}-dse-report.html").exists()
