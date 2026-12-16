@@ -159,8 +159,8 @@ def test_report_preserves_reader_edge_cells(
     assert source.read_bytes() == original
 
 
-@pytest.mark.parametrize("observation", [[-99, 0], [float("nan"), 7]], ids=["configured-failure", "nan"])
-def test_grid_reports_observations_by_action_without_step_timings(recorded_reader_report, observation):
+@pytest.fixture
+def untimed_grid_report(recorded_reader_report):
     reporter, directory = recorded_reader_report
     case = reporter.test_scenario.test_runs[0]
     case.test.extra_env_vars = {}
@@ -180,6 +180,51 @@ def test_grid_reports_observations_by_action_without_step_timings(recorded_reade
         (directory / str(step) / "stdout.txt").write_bytes((directory / "1" / "stdout.txt").read_bytes())
     reporter.trs.clear()
     reporter.load_test_runs()
+    return reporter, directory
+
+
+@pytest.mark.parametrize("reward", [float("nan"), 5], ids=["all-missing", "mixed"])
+def test_grid_report_with_missing_rewards_preserves_measured_metrics(untimed_grid_report, reward):
+    reporter, directory = untimed_grid_report
+    case = reporter.test_scenario.test_runs[0]
+    with (directory / trajectory_module.Trajectory.file_name).open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["step", "action", "reward", "observation"])
+        writer.writerow([0, {"ngpus": 8}, float("nan"), [float("nan"), 7]])
+        writer.writerow([1, {"ngpus": 2}, reward, [reward, 1]])
+        if math.isfinite(reward):
+            writer.writerow([2, {"ngpus": 4}, 10, [10, 8]])
+
+    (summary,) = build_dse_summaries(reporter.system, reporter.results_root, reporter.trs, [case])
+    assert summary.observed_runtime == "n/a"
+    assert bool(summary.best_config_toml) == math.isfinite(reward)
+    reporter.trs.clear()
+    reporter.generate()
+
+    html = (reporter.results_root / "reader-scenario-dse-report.html").read_text()
+    charts = [
+        json.loads(script.split(">", 1)[1].split("</script>", 1)[0], parse_constant=pytest.fail)
+        for script in html.split('<script type="application/json"')[1:]
+    ]
+    assert {"metric": "latency", "parameter": "ngpus", "points": [{"x": 2, "y": 1}, {"x": 8, "y": 7}]} in charts
+    export = directory / f"{case.name}.toml"
+    if math.isnan(reward):
+        assert len(charts) == 1
+        assert not export.exists()
+        assert '<pre id="best-config-text-' not in html
+        assert 'class="value-pill value-pill--selected"' not in html
+    else:
+        assert toml.load(export)["cmd_args"]["ngpus"] == 2
+        assert 'class="value-pill value-pill--selected">2<' in html
+        (chart,) = [chart for chart in charts if "rewards" in chart]
+        assert chart["rewards"] == [None, reward, 10]
+        assert chart["best_index"] == 1
+
+
+@pytest.mark.parametrize("observation", [[-99, 0], [float("nan"), 7]], ids=["configured-failure", "nan"])
+def test_grid_reports_observations_by_action_without_step_timings(untimed_grid_report, observation):
+    reporter, directory = untimed_grid_report
+    case = reporter.test_scenario.test_runs[0]
     with (directory / trajectory_module.Trajectory.file_name).open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["step", "action", "reward", "observation"])

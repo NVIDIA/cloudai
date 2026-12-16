@@ -19,6 +19,7 @@ import csv
 import html
 import os
 import re
+import shutil
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -868,6 +869,7 @@ def test_dse_reporter(
         "observed_runtime": "6m",
         "efficiency_ratio": "~1.3x",
         "efficiency_steps": "3 / 4 steps",
+        "best_config_path": slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml",
         "best_config_toml": toml.dumps(
             TestRunDetails.from_test_run(best_tr, "", "").test_definition.model_dump(mode="json")
         ),
@@ -892,7 +894,7 @@ def test_dse_reporter(
             "labels": [0, 1, 2],
             "rewards": [-10.0, -5.0, -7.0],
             "observations": ["10", "5", "7"],
-            "best_index": 0,
+            "best_index": 1,
         },
     }
     assert len(summaries) == 1
@@ -909,6 +911,15 @@ def test_dse_reporter(
     copied = re.search(r'<pre id="best-config-text-0">(.*?)</pre>', report, re.DOTALL)
     assert copied is not None
     assert toml.loads(html.unescape(copied.group(1)))["git_repos"][0]["installed_path"] == "/repo with spaces"
+
+    directory = slurm_system.output_path / dse_case.name / "0"
+    export = directory / f"{dse_case.name}.toml"
+    export.unlink()
+    for step in steps:
+        (directory / str(step["step"]) / "slurm-job.toml").unlink()
+
+    DSEReporter(slurm_system, scenario, slurm_system.output_path, ReportConfig()).report_best_dse_config()
+    assert toml.load(export) == exported
 
 
 @pytest.mark.parametrize(
@@ -957,7 +968,9 @@ def test_best_config_export_uses_shared_integrity_boundary(recorded_reader_repor
 
 
 @pytest.mark.parametrize("name", ["reader", "nested/reader"])
-def test_dse_reporter_retires_html_only_after_last_dse_case_is_removed(recorded_reader_report, name, benchmark_tr):
+def test_dse_reporter_preserves_html_when_trajectory_or_dse_configuration_is_removed(
+    recorded_reader_report, name, benchmark_tr
+):
     reporter: DSEReporter
     reporter, directory = recorded_reader_report
     reporter.test_scenario.name = name
@@ -972,11 +985,11 @@ def test_dse_reporter_retires_html_only_after_last_dse_case_is_removed(recorded_
 
     reporter.test_scenario.test_runs[:] = [benchmark_tr]
     reporter.generate()
-    assert not report.exists()
+    assert report.read_bytes() == original
 
 
 @pytest.mark.parametrize("path", ["../reader", "linked/reader", "reader"])
-def test_dse_reporter_protects_external_files_during_render_and_cleanup(recorded_reader_report, path):
+def test_dse_reporter_protects_external_files_with_and_without_dse_cases(recorded_reader_report, path):
     reporter: DSEReporter
     reporter, _ = recorded_reader_report
     reporter.test_scenario.name = path
@@ -990,4 +1003,24 @@ def test_dse_reporter_protects_external_files_during_render_and_cleanup(recorded
     assert outside.read_text() == "preserve"
     reporter.test_scenario.test_runs.clear()
     reporter.generate()
+    assert outside.read_text() == "preserve"
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_dse_reporter_skips_linked_best_config_in_later_iteration(recorded_reader_report, direct):
+    reporter: DSEReporter
+    reporter, directory = recorded_reader_report
+    case = reporter.test_scenario.test_runs[0]
+    case.iterations = 2
+    second = shutil.copytree(directory, directory.with_name("1"), dirs_exist_ok=True)
+    outside = reporter.results_root.parent / "preserve.toml"
+    outside.write_text("preserve")
+    (second / f"{case.name}.toml").symlink_to(outside)
+
+    if direct:
+        reporter.report_best_dse_config()
+    else:
+        reporter.generate()
+
+    assert (directory / f"{case.name}.toml").is_file()
     assert outside.read_text() == "preserve"

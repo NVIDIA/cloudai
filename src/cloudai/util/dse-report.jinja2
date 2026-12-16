@@ -462,63 +462,33 @@
         Chart.defaults.color = "#5f6b65";
         Chart.defaults.borderColor = "rgba(57, 66, 78, 0.10)";
 
-        document.querySelectorAll(".js-metric-chart").forEach((canvas) => {
-            const {parameter, metric, points} = JSON.parse(document.getElementById(canvas.dataset.chartDataId).textContent);
-            canvas.parentElement.hidden = false;
-            const geometric = points.length > 2 && points[0].x > 0 && points[1].x > points[0].x &&
-                points.every((p, i) => i < 2 || p.x / points[i - 1].x === points[1].x / points[0].x);
-            new Chart(canvas, {
-                type: "line",
-                data: {
-                    datasets: [{label: metric, data: points, borderColor: "#568600", backgroundColor: "#568600"}]
-                },
-                options: {
-                    maintainAspectRatio: false,
-                    plugins: {legend: {display: false}},
-                    scales: {
-                        x: {
-                            type: geometric ? "logarithmic" : "linear",
-                            title: {display: true, text: geometric ? parameter + " (log scale)" : parameter}
-                        },
-                        y: {title: {display: true, text: metric}}
-                    }
-                }
-            });
-            canvas.closest(".dse-box").querySelector("details").open = false;
-        });
-
-        document.querySelectorAll(".js-reward-chart").forEach((canvas) => {
+        document.querySelectorAll(".js-reward-chart, .js-metric-chart").forEach((canvas) => {
             const dataNode = document.getElementById(canvas.dataset.chartDataId);
             if (!dataNode) {
                 return;
             }
             const chartData = JSON.parse(dataNode.textContent);
-            const pointBackgroundColors = chartData.rewards.map((_, idx) =>
-                idx === chartData.best_index ? "#76b900" : "#39424e"
-            );
-            const pointBorderColors = chartData.rewards.map((_, idx) =>
-                idx === chartData.best_index ? "#76b900" : "#39424e"
-            );
-            const pointRadii = chartData.rewards.map((_, idx) =>
-                idx === chartData.best_index ? 5 : 3
-            );
-
+            const {points, metric, parameter} = chartData;
+            const geometric = points?.length > 2 && points[0].x > 0 && points[1].x > points[0].x &&
+                points.every((p, i) => i < 2 || p.x / points[i - 1].x === points[1].x / points[0].x);
+            const color = (ctx) => ctx.dataIndex === chartData.best_index ? "#76b900" : "#39424e";
+            canvas.parentElement.hidden = false;
             new Chart(canvas, {
                 type: "line",
                 data: {
                     labels: chartData.labels,
                     datasets: [
                         {
-                            label: "Reward",
-                            data: chartData.rewards,
+                            label: metric ?? "Reward",
+                            data: points ?? chartData.rewards,
                             borderColor: "#39424e",
                             backgroundColor: "transparent",
-                            pointBackgroundColor: pointBackgroundColors,
-                            pointBorderColor: pointBorderColors,
-                            pointRadius: pointRadii,
+                            pointBackgroundColor: color,
+                            pointBorderColor: color,
+                            pointRadius: (ctx) => ctx.dataIndex === chartData.best_index ? 5 : 3,
                             pointHoverRadius: 6,
                             borderWidth: 2,
-                            tension: 0.25,
+                            tension: points ? 0 : 0.25,
                             fill: false
                         }
                     ]
@@ -537,6 +507,7 @@
                         tooltip: {
                             callbacks: {
                                 afterBody: function (context) {
+                                    if (points) return;
                                     const idx = context[0].dataIndex;
                                     const lines = ["Observation: " + (chartData.observations[idx] || "n/a")];
                                     if (idx === chartData.best_index) {
@@ -549,21 +520,23 @@
                     },
                     scales: {
                         x: {
+                            type: points ? (geometric ? "logarithmic" : "linear") : "category",
                             title: {
                                 display: true,
-                                text: "Step"
+                                text: geometric ? parameter + " (log scale)" : (parameter ?? "Step")
                             }
                         },
                         y: {
                             title: {
                                 display: true,
-                                text: "Reward"
+                                text: metric ?? "Reward"
                             }
                         }
                     }
                 }
             });
             canvas.parentElement.classList.add("is-enhanced");
+            if (points) canvas.closest(".dse-box").querySelector("details").open = false;
         });
     });
 </script>
@@ -703,8 +676,7 @@
                     <div class="dse-box">
                         <h3>{{ chart.metric }} by {{ chart.parameter }}</h3>
                         <div class="chart-shell" hidden>
-                            <canvas class="js-metric-chart" data-chart-data-id="{{ chart_id }}"
-                                    aria-label="{{ chart.metric }} by {{ chart.parameter }}"></canvas>
+                            <canvas class="js-metric-chart" data-chart-data-id="{{ chart_id }}" aria-label="{{ chart.metric }} by {{ chart.parameter }}"></canvas>
                         </div>
                         <script type="application/json" id="{{ chart_id }}">{{ chart | tojson }}</script>
                         <details open>
@@ -723,7 +695,7 @@
 
                     <div class="dse-box">
                         <h3>Reward Over Steps</h3>
-                        {% if summary.reward_chart_data %}
+                        {% if summary.reward_chart_data and summary.reward_chart_data.best_index is not none %}
                             <div class="chart-shell">
                                 <canvas
                                     class="js-reward-chart"
