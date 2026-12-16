@@ -76,9 +76,10 @@ def parse_telemetry_spec(value: dict[str, Any] | None) -> dict[str, TelemetryCon
         source_type = cfg.get("type") or name
         config_cls = Registry().telemetry_configs.get(source_type)
         if not config_cls:
+            hint = "" if cfg.get("type") else " Set 'type' when the table is not named after its source."
             raise ValueError(
                 f"Telemetry source '{source_type}' (table '{name}') not found in the registry. "
-                f"Available sources: {', '.join(Registry().telemetry_configs.keys())}"
+                f"Available sources: {', '.join(Registry().telemetry_configs.keys())}.{hint}"
             )
         try:
             parsed[name] = config_cls.model_validate({**cfg, "type": source_type})

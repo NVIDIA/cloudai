@@ -110,6 +110,14 @@ def test_unknown_source_is_rejected() -> None:
         parse_telemetry_spec({"unknown": {"enable": True}})
 
 
+def test_table_not_named_after_its_source_is_told_to_set_type() -> None:
+    with pytest.raises(ValueError, match="Set 'type' when the table is not named after its source"):
+        parse_telemetry_spec({"gpus": {"enable": False}})
+
+    with pytest.raises(ValueError, match=r"Available sources: [\w, ]+\.$"):
+        parse_telemetry_spec({"gpus": {"type": "unknown", "enable": False}})
+
+
 @pytest.mark.parametrize(
     "override",
     [
