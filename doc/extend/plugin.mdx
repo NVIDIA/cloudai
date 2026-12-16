@@ -20,6 +20,8 @@ import importlib.metadata
 import importlib.util
 import typing
 
+import example_plugin.workloads.example
+
 if typing.TYPE_CHECKING:
     import cloudai.core
     import cloudai.util.lazy_imports
@@ -30,6 +32,11 @@ def setup(
     *,
     lazy_imports: cloudai.util.lazy_imports.LazyImports,
 ) -> None:
+    registry.add_test_definition(
+        "ExampleWorkload",
+        example_plugin.workloads.example.ExampleTestDefinition,
+    )
+
     # Register built-in dependencies of the plugin without importing them.
     lazy_imports.register("example_metrics", "example_plugin.metrics")
 
@@ -45,6 +52,8 @@ def setup(
             ),
         )
 ```
+
+Here, `ExampleTestDefinition` is your workload's `cloudai.core.TestDefinition` subclass, imported and registered eagerly. Register its execution strategies for the supported systems as described in [Add a workload](/extend/workload).
 
 Pass an implementation directly to register it eagerly, or pass an `importlib.metadata.EntryPoint` to defer its import. Both `add_agent` and `add_reward_function` accept either form. CloudAI resolves entry points with `EntryPoint.load()`, validates the result, and caches it on first use.
 
