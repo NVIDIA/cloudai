@@ -51,6 +51,15 @@ To switch a system's source off for one scenario, set only `enable = false`:
 enable = false
 ```
 
+The scenario's table does not inherit `type` from the system's table. For a table that is not named after its
+source, repeat `type`:
+
+```toml
+[telemetry.gpu_power]
+type = "nvidia_smi"
+enable = false
+```
+
 <Anchor id="how-telemetry-is-collected" />
 
 ## How telemetry is collected
