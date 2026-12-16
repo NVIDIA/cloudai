@@ -27,6 +27,7 @@ import cloudai.metrics
 from ..util import flatten_dict
 from .registry import Registry
 from .system import System
+from .telemetry_metric import is_telemetry_metric, telemetry_metric_value
 
 if TYPE_CHECKING:
     from ..models.scenario import ReportConfig
@@ -130,13 +131,19 @@ class TestRun:
         if not self.test.agent_metrics:
             return None
 
+        # Telemetry metrics are resolved from telemetry sources, not from workload reports.
+        workload_metrics = [metric for metric in self.test.agent_metrics if not is_telemetry_metric(metric)]
         for r in self.reports:
-            if all(metric in r.metrics for metric in self.test.agent_metrics):
+            if all(metric in r.metrics for metric in workload_metrics):
                 return r
 
         return None
 
     def get_metric_value(self, system: System, metric: str) -> MetricValue:
+        if is_telemetry_metric(metric):
+            value = telemetry_metric_value(self, metric)
+            return METRIC_ERROR if value is None else value
+
         report = self.metric_reporter
         if report is None:
             return METRIC_ERROR

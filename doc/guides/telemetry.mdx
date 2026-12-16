@@ -1,8 +1,8 @@
 <Anchor id="collect-telemetry" />
 
-Collect system counters next to a workload and keep the raw data with the run's results. A source either
-samples on every job node while the workload runs (`nvidia_smi`) or queries a monitoring store after the job
-has ended (`prometheus`).
+Collect system counters next to a workload, keep the raw data with the run's results, and use the counters
+as metrics in a configuration search. A source either samples on every job node while the workload runs
+(`nvidia_smi`) or queries a monitoring store after the job has ended (`prometheus`).
 
 <Note>
 
@@ -32,8 +32,8 @@ See [Find the raw samples](#find-the-raw-samples).
   For `nvidia_smi` they are `nvidia-smi --query-gpu` field names. Run `nvidia-smi --help-query-gpu` on a compute node
   to list them. CloudAI passes the names through unchanged.
 - `interval_ms` is the sampling interval and defaults to `1000`.
-- The table name identifies the source and names its directory in the results. To use another name, or to
-  collect two sets of counters, set `type`:
+- The table name identifies the source in metric names and names its directory in the results. To use
+  another name, or to collect two sets of counters, set `type`:
 
 ```toml
 [telemetry.gpu_power]
@@ -186,10 +186,50 @@ timestamp, index, uuid, power.draw [W], utilization.gpu [%], memory.used [MiB]
 ```
 
 - `window.toml` records when the workload command started and ended, and the number of nodes it ran on.
-  A `prometheus` source queries exactly that window.
+  A `prometheus` source queries exactly that window, and samples outside it are not used for metrics.
 - Pre-test and post-test hooks run outside the window. The samplers run from before the pre-test hook until
   after the post-test hook, so the CSV files cover the hooks too.
 - The samplers are stopped when the job script ends. Slurm accounting shows their steps as cancelled and
   `srun.err` records the cancellation. The job's exit code is the workload's.
 
 Telemetry is part of the case directory, so the [S3 upload report](/reporting) uploads it with the other results.
+
+<Anchor id="use-telemetry-in-a-configuration-search" />
+
+## Use telemetry in a configuration search
+
+Add telemetry metrics to `agent_metrics` next to the workload's metrics:
+
+```toml
+agent_metrics = ["default", "telemetry:nvidia_smi:power.draw:sum:mean"]
+```
+
+A telemetry metric is named `telemetry:<source>:<counter>:<across devices>:<over time>`.
+CloudAI first combines the counter across all devices of all nodes at each sampling step, then reduces the
+resulting series over the workload window.
+
+| Part | Values |
+| --- | --- |
+| Across devices | `mean`, `min`, `max`, `sum`. May be omitted; defaults to `mean`. |
+| Over time | `mean`, `min`, `max`, `p50`, `p95`, `p99` |
+
+For two GPUs drawing 200 W and 100 W, then 300 W each, then 250 W and 350 W:
+
+| Metric | Value | Meaning |
+| --- | --- | --- |
+| `telemetry:nvidia_smi:power.draw:mean` | 250 | Average power per GPU |
+| `telemetry:nvidia_smi:power.draw:sum:mean` | 500 | Average total power of the job |
+| `telemetry:nvidia_smi:power.draw:sum:max` | 600 | Peak total power of the job |
+| `telemetry:nvidia_smi:power.draw:max:max` | 350 | Highest power of any single GPU |
+
+Reward functions receive metric values in the order listed in `agent_metrics`, so a custom reward function can
+combine a workload metric with a telemetry metric. See [Choose an objective and search space](/optimization/objectives).
+
+A telemetry metric is reported as a metric failure, like a failed workload metric, when its data is incomplete:
+the counter is not in the files, a node or a device has no samples in the workload window, a GPU reports no
+value for the counter, a device's samples do not span the window or stop for more than two sampling intervals
+(at least 2 seconds) inside it, or the job ended before the workload started. For a `prometheus` source, a
+series that lacks more than 5% of the window's steps, and more than one step, is incomplete as well.
+
+A telemetry metric that names a source that is not enabled, or a counter that is not in the `counters` of its
+source, is rejected when the test scenario is loaded.

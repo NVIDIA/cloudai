@@ -51,6 +51,7 @@ from ._core.report_generation_strategy import ReportGenerationStrategy
 from ._core.runner import Runner
 from ._core.system import System
 from ._core.telemetry_collection import collect_telemetry_after_job
+from ._core.telemetry_metric import check_telemetry_metric, is_telemetry_metric
 from ._core.telemetry_source import TELEMETRY_WINDOW_FILE, TelemetrySample, TelemetrySource
 from ._core.test_scenario import (
     METRIC_ERROR,
@@ -153,6 +154,8 @@ __all__ = [
     "Trial",
     "UploadStats",
     "case_name",
+    "check_telemetry_metric",
     "collect_telemetry_after_job",
     "format_validation_error",
+    "is_telemetry_metric",
 ]

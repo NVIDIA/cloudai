@@ -26,7 +26,8 @@ import requests
 import toml
 from pydantic import ValidationError
 
-from cloudai.core import Registry, TelemetrySample
+from cloudai.core import METRIC_ERROR, Registry, System, TelemetrySample, TestDefinition, TestRun
+from cloudai.models.workload import CmdArgs
 from cloudai.telemetry import PrometheusTelemetryConfig, PrometheusTelemetrySource
 
 TZ = timezone(timedelta(hours=2))
@@ -356,3 +357,32 @@ def test_series_with_missing_points_is_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="has 7 of 11 points"):
         source.samples("tx")
+
+
+@pytest.fixture
+def tr(tmp_path: Path) -> TestRun:
+    tdef = TestDefinition(name="test", description="", test_template_name="Test", cmd_args=CmdArgs())
+    tr = TestRun(name="test", test=tdef, num_nodes=2, nodes=[], output_path=tmp_path, telemetry={"prom": config()})
+    (tmp_path / "telemetry").mkdir()
+    (tmp_path / "telemetry" / "window.toml").write_text(
+        f"num_nodes = 2\nstart = {START.isoformat()}\nend = {END.isoformat()}\n"
+    )
+    return tr
+
+
+def test_dse_metric_from_prometheus(tr: TestRun, slurm_system: System) -> None:
+    collect(PrometheusTelemetrySource("prom", tr.telemetry["prom"], tr.output_path), Store())
+
+    assert tr.get_metric_value(slurm_system, "telemetry:prom:tx:sum:mean") == 400.0  # 100 on 2 ports of 2 nodes
+    assert tr.get_metric_value(slurm_system, "telemetry:prom:tx:max") == 100.0
+
+
+@pytest.mark.parametrize("case", ["missing_points", "node_missing", "not_collected"])
+def test_incomplete_prometheus_data_is_a_metric_error(tr: TestRun, slurm_system: System, case: str) -> None:
+    source = PrometheusTelemetrySource("prom", tr.telemetry["prom"], tr.output_path)
+    if case == "missing_points":
+        collect(source, Store(drop_every=3))
+    elif case == "node_missing":
+        collect(source, Store(series=[{"host": "node01", "port": "p0"}]))
+
+    assert tr.get_metric_value(slurm_system, "telemetry:prom:tx:sum:mean") is METRIC_ERROR
