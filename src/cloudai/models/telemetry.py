@@ -24,6 +24,7 @@ from typing_extensions import Self
 
 # Not from cloudai.core: that module imports System, which imports this one.
 from cloudai._core.registry import Registry
+from cloudai._core.telemetry_source import TELEMETRY_WINDOW_FILE
 
 # A table name becomes a directory name, a part of shell commands and a part of metric names.
 TABLE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -66,6 +67,10 @@ def parse_telemetry_spec(value: dict[str, Any] | None) -> dict[str, TelemetryCon
             raise ValueError(
                 f"Invalid telemetry table name '{name}': use letters, digits, '_', '.' and '-', "
                 "starting with a letter, a digit or '_'."
+            )
+        if name == TELEMETRY_WINDOW_FILE:
+            raise ValueError(
+                f"Invalid telemetry table name '{name}': it is the name of the file that holds the workload window."
             )
         if isinstance(cfg, TelemetryConfig):
             parsed[name] = cfg
