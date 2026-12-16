@@ -24,3 +24,4 @@ Test object for NCCL.
 | <Anchor id="cloudai.workloads.nccl_test.nccl.NCCLTestDefinition.agent_reward_function" />`agent_reward_function` | `str` | `'inverse'` |  |
 | <Anchor id="cloudai.workloads.nccl_test.nccl.NCCLTestDefinition.agent_config" />`agent_config` | `dict[str, Any] \| None` | `None` | Agent configuration. |
 | <Anchor id="cloudai.workloads.nccl_test.nccl.NCCLTestDefinition.env_params" />`env_params` | `dict[str, cloudai.configurator.env_params.EnvParamSpec]` | Factory: `dict` | Environment parameters sampled by the env per trial. Sibling to cmd_args; not part of the agent's action space. CloudAIGymEnv samples, persists them in the trajectory output, and includes them in the trajectory cache key. |
+| <Anchor id="cloudai.workloads.nccl_test.nccl.NCCLTestDefinition.standalone_mpi" />`standalone_mpi` | `cloudai.workloads.nccl_test.nccl.StandaloneMPIConfig \| None` | `None` |  |

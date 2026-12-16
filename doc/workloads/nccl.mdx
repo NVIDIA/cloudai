@@ -64,6 +64,42 @@ For RDMA device requests and network attachments, follow [kubernetes networking]
 
 Inspect `deployment.yaml` for the MPIJob and `stdout.txt` for the NCCL measurements in the case output directory.
 
+<Anchor id="standalone-mpi" />
+
+## Run on assigned hosts with standalone MPI
+
+Use `scheduler = "standalone"` in the system TOML. Start CloudAI on a host where
+the MPI launcher can run, with the matching MPI and NCCL libraries loaded.
+CloudAI does not allocate nodes or SSH to a launch host. For a bare-metal
+benchmark, configure the MPI launcher instead of a container image:
+
+```toml
+name = "nccl_mpi"
+description = "Bare-metal MPI bandwidth benchmark"
+test_template_name = "NcclTest"
+
+[standalone_mpi]
+launcher = "mpirun"
+binary_dir = "/shared/nccl-tests/build"
+ranks_per_node = 4
+launcher_args = ["--bind-to", "none"]
+
+[cmd_args]
+subtest_name = "all_reduce_perf"
+ngpus = 1
+```
+
+In the scenario's `[[Tests]]` entry, set `test_name = "nccl_mpi"`, `num_nodes = 2`,
+and list the two assigned hosts in `nodes`, for example `["worker01", "worker02"]`.
+This launches eight ranks. If the assigned host list is larger, each trial uses
+the first `num_nodes` hosts in the listed order. All hosts need access to the benchmark binary and
+libraries. Global and per-trial environment settings are forwarded to the ranks.
+
+For sweeps, `max-busbw-in-place` and `max-busbw-out-of-place` return the highest
+reported bus bandwidth (GB/s) across measured message sizes for the selected
+placement. If the workload's completion check fails (for example, a timeout
+leaves a bandwidth row but no completion footer), the metric returns an error.
+
 <Anchor id="adapt-the-workload" />
 
 ## Adapt the workload

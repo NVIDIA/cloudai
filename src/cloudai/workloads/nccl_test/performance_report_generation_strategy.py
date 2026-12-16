@@ -157,7 +157,13 @@ def extract_nccl_data(stdout_path: Path) -> Tuple[List[List[str]], str, int, int
 class NcclTestPerformanceReportGenerationStrategy(NcclTestReportGenerationStrategy):
     """Strategy for generating performance reports from NCCL test outputs."""
 
-    metrics: ClassVar[list[str]] = ["default", "latency-in-place", "latency-out-of-place"]
+    metrics: ClassVar[list[str]] = [
+        "default",
+        "latency-in-place",
+        "latency-out-of-place",
+        "max-busbw-in-place",
+        "max-busbw-out-of-place",
+    ]
 
     def __init__(self, system: System, tr: TestRun) -> None:
         super().__init__(system, tr)
@@ -255,19 +261,23 @@ class NcclTestPerformanceReportGenerationStrategy(NcclTestReportGenerationStrate
         report_tool.finalize_report(Path("cloudai_nccl_test_bokeh_report.html"))
 
     def get_metric(self, metric: str) -> MetricValue:
+        if metric in {"max-busbw-in-place", "max-busbw-out-of-place"} and not (
+            self.test_run.test.was_run_successful(self.test_run).is_successful
+        ):
+            return METRIC_ERROR
         df: pd.DataFrame = self._extract_data()
         if df.empty:
             return METRIC_ERROR
 
-        metric_to_field = {
-            "default": "Time (us) In-place",
-            "latency-in-place": "Time (us) In-place",
-            "latency-out-of-place": "Time (us) Out-of-place",
+        metrics = {
+            "default": ("Time (us) In-place", "mean"),
+            "latency-in-place": ("Time (us) In-place", "mean"),
+            "latency-out-of-place": ("Time (us) Out-of-place", "mean"),
+            "max-busbw-in-place": ("Busbw (GB/s) In-place", "max"),
+            "max-busbw-out-of-place": ("Busbw (GB/s) Out-of-place", "max"),
         }
-
-        if metric not in metric_to_field:
+        if metric not in metrics:
             return METRIC_ERROR
 
-        data = df[metric_to_field[metric]].astype(float).tolist()
-
-        return float(lazy.np.mean(data))
+        column, reduction = metrics[metric]
+        return float(df[column].astype(float).agg(reduction))
