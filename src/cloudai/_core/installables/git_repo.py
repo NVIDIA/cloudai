@@ -15,12 +15,14 @@
 # limitations under the License.
 
 import logging
+import re
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing_extensions import Self
 
 from .base import Installable, InstallStatusResult
 
@@ -39,6 +41,50 @@ class GitRepo(Installable, BaseModel):
     installed_path: Optional[Path] = None
     mount_as: Optional[str] = None
     python_version: Optional[str] = None
+    editable: bool = False
+    modifiable_files: list[str] = Field(default_factory=list)
+    frozen_files: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_file_policy(self) -> Self:
+        if (self.modifiable_files or self.frozen_files) and not self.editable:
+            raise ValueError("File policies require editable=true.")
+        if self.editable and not self.modifiable_files:
+            raise ValueError("Editable repositories require an explicit modifiable_files allowlist.")
+        if self.editable and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", self.commit) is None:
+            raise ValueError("Editable repositories require a full baseline Git commit hash.")
+        for name in [*self.modifiable_files, *self.frozen_files]:
+            path = PurePosixPath(name)
+            if not name or path.is_absolute() or ".." in path.parts or str(path) != name or name == ".":
+                raise ValueError(f"Expected a normalized repository-relative file path: {name!r}")
+            if ".git" in path.parts or "\\" in name:
+                raise ValueError(f"Invalid repository file path: {name!r}")
+        return self
+
+    def validate_candidate(self, commit: str) -> None:
+        """Verify an agent-owned checkout and its changes against the configured baseline."""
+        if not self.editable or self.installed_path is None:
+            raise ValueError(f"Repository {self.url} must be installed and editable.")
+        if not isinstance(commit, str) or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit) is None:
+            raise ValueError("Codegen proposals must identify a full Git commit hash.")
+
+        def git(*args: str) -> str:
+            try:
+                return subprocess.run(
+                    ["git", *args], cwd=self.installed_path, capture_output=True, text=True, check=True
+                ).stdout
+            except (OSError, subprocess.CalledProcessError) as exc:
+                raise ValueError(f"Cannot validate candidate in {self.installed_path}: {exc}") from exc
+
+        if git("rev-parse", "HEAD").strip() != commit:
+            raise ValueError(f"Repository {self.url} is not checked out at proposed commit {commit}.")
+        if git("status", "--porcelain", "--untracked-files=normal"):
+            raise ValueError(f"Repository {self.url} has uncommitted changes.")
+        baseline = git("rev-parse", "--verify", f"{self.commit}^{{commit}}").strip()
+        changed = git("diff", "--name-only", "--no-renames", "-z", baseline, commit).split("\0")
+        for name in filter(None, changed):
+            if name not in self.modifiable_files or name in self.frozen_files:
+                raise ValueError(f"Candidate modifies protected file: {name}")
 
     def __repr__(self) -> str:
         return f"GitRepo(url={self.url}, commit={self.commit})"
@@ -240,7 +286,8 @@ class GitRepo(Installable, BaseModel):
             return InstallStatusResult(False, f"Failed to verify commit in {path}: {e}")
         actual_branch = branch_resolved.stdout.strip() if branch_resolved.returncode == 0 else ""
 
-        if actual_commit == expected_commit or ref == actual_branch:
+        # Editable checkouts are agent-owned; the configured baseline must still resolve.
+        if self.editable or actual_commit == expected_commit or ref == actual_branch:
             return InstallStatusResult(True)
 
         return InstallStatusResult(
