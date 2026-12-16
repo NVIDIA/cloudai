@@ -70,6 +70,23 @@ def run_experiment(
 
     Configuration and setup errors raise exceptions. Workload failures are
     reflected in the returned experiment status.
+
+    on_start receives the initial snapshot and a cancel() function before
+    workload installation. cancel() requests termination of tracked jobs and
+    prevents remaining tests, iterations, and DSE trials from starting. A job
+    whose submission is already in progress is terminated once it is tracked.
+    Installation already in progress is allowed to finish; cancellation before
+    installation skips it. The call waits for reports to be generated, then
+    returns status "cancelled" unless a recorded test failure takes precedence.
+    Ordinary execution also waits for terminated jobs to be reaped. With
+    single_sbatch=True, return does not confirm that the allocation has stopped;
+    check its terminal state in Slurm before reusing resources. Setup errors
+    still raise exceptions.
+
+    cancel() may be called from another thread and more than once; calls are
+    serialized and may repeat termination requests. Scheduler errors propagate
+    to the caller of cancel(). After execution ends, cancel() is a no-op,
+    including after run_experiment() returns or raises.
     """
     parsed_system, tests, parsed_scenario = cloudai.handlers.load_experiment(
         scenario.expanduser().resolve(),

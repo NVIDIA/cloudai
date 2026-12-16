@@ -83,7 +83,9 @@ def test_slurm_run_output(
         mock.patch.object(
             cloudai.core.TestDefinition,
             "was_run_successful",
-            return_value=cloudai.core.JobStatusResult(is_successful=successful),
+            return_value=cloudai.core.JobStatusResult(
+                is_successful=successful, error_message="" if successful else "workload failed"
+            ),
         ),
         mock.patch.object(
             cloudai.core.TestDefinition, "metric_observations", return_value=[observation]
@@ -124,6 +126,7 @@ def test_slurm_run_output(
         {
             "path": str(base_tr.output_path.absolute()),
             "jobid": "123",
+            "error_message": "" if successful else "workload failed",
             "status": status,
             "metrics": [
                 {
@@ -167,6 +170,7 @@ def test_slurm_output_unknown_timing_and_metric_failure(
     assert run.model_dump() == {
         "path": str(base_tr.output_path.absolute()),
         "jobid": "123",
+        "error_message": "",
         "status": "completed",
         "metrics": [],
         "start": None,

@@ -45,6 +45,7 @@ class Run(pydantic.BaseModel):
 
     path: str
     jobid: str
+    error_message: str = ""
     status: Status = "unknown"
     metrics: list[Metric] = pydantic.Field(default_factory=list)
     start: datetime.datetime | None = None

@@ -104,6 +104,7 @@ def test_experiment_output_preserves_runs_and_finalizes_failure(
                     {
                         "path": str(tmp_path / "case" / "0"),
                         "jobid": "101",
+                        "error_message": "",
                         "status": "completed",
                         "metrics": [{"name": "Bandwidth", "value": 12.5, "unit": "GB/s", "dimensions": []}],
                         "start": start,
@@ -115,6 +116,7 @@ def test_experiment_output_preserves_runs_and_finalizes_failure(
                     {
                         "path": str(tmp_path / "case" / "1"),
                         "jobid": "102",
+                        "error_message": "",
                         "status": "failed",
                         "metrics": [],
                         "start": start + datetime.timedelta(seconds=2),
@@ -141,6 +143,7 @@ def test_experiment_output_preserves_runs_and_finalizes_failure(
                     {
                         "path": str(tmp_path / "interrupted" / "0"),
                         "jobid": "103",
+                        "error_message": "",
                         "status": "unknown",
                         "metrics": [],
                         "start": None,

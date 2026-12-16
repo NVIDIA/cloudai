@@ -102,6 +102,7 @@ def test_standalone_run_output_uses_workload_status_and_metrics(
     assert run.model_dump() == {
         "path": str((tmp_path / "case" / "0").absolute()),
         "jobid": "123",
+        "error_message": "",
         "status": "completed",
         "metrics": [
             {
@@ -204,11 +205,12 @@ def test_cancelling_kills_the_running_processes(standalone: StandaloneSystem, ca
     assert "Step 2 failed" not in caplog.text
 
 
+@pytest.mark.parametrize("cancel", [False, True])
 @pytest.mark.parametrize("job_status_check", [True, False])
 def test_cli_reports_ordinary_scenario_failure_policy(
-    standalone: StandaloneSystem, monkeypatch: pytest.MonkeyPatch, job_status_check: bool
+    standalone: StandaloneSystem, monkeypatch: pytest.MonkeyPatch, job_status_check: bool, cancel: bool
 ) -> None:
-    test_run = probe_test_run([1], failing_x=[1], duration=0.05)
+    test_run = probe_test_run([1], failing_x=[1], duration=30 if cancel else 0.05)
     test_run.test.cmd_args.x = 1
     runner = dse_runner(standalone, StandaloneRunner, test_run)
     runner.runner.test_scenario.job_status_check = job_status_check
@@ -228,5 +230,18 @@ def test_cli_reports_ordinary_scenario_failure_policy(
         enable_cache_without_check=False,
     )
 
-    assert handle_dry_run_and_run(args) == (1 if job_status_check else 0)
-    assert (runner.runner.scenario_root / "probe" / "0" / "probe_status.txt").read_text() == "failed"
+    if cancel:
+        is_completed = StandaloneSystem.is_job_completed
+
+        def cancel_while_polling(system, job):
+            if not runner.runner.shutting_down:
+                runner.runner.shutdown()
+            return is_completed(system, job)
+
+        monkeypatch.setattr(StandaloneSystem, "is_job_completed", cancel_while_polling)
+
+    assert handle_dry_run_and_run(args) == (1 if cancel or job_status_check else 0)
+    if cancel:
+        assert runner.runner.experiment_output.experiment.status == "cancelled"
+    else:
+        assert (runner.runner.scenario_root / "probe" / "0" / "probe_status.txt").read_text() == "failed"

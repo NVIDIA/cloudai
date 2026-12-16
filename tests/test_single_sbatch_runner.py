@@ -698,6 +698,7 @@ def test_run_removes_completed_job_from_tracking(sleep_tr: TestRun, slurm_system
                     {
                         "path": str(tr.output_path.absolute()),
                         "jobid": "123",
+                        "error_message": "",
                         "status": run_status,
                         "metrics": metrics,
                         "start": start + datetime.timedelta(seconds=1 if index == 0 else 5)

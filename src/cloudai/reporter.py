@@ -28,6 +28,7 @@ from rich import box
 from rich.console import Console
 from rich.table import Table
 
+import cloudai.models.output
 from cloudai.configurator import Trajectory
 from cloudai.report_generator.dse_report import build_dse_summaries
 from cloudai.report_generator.util import load_system_metadata
@@ -47,19 +48,40 @@ class ReportItem:
     nodes: Optional[str] = None
     is_successful: Optional[bool] = None
     error_message: str = ""
+    status: cloudai.models.output.Status = "unknown"
 
     @classmethod
     def from_test_runs(cls, test_runs: list[TestRun], results_root: Path) -> list["ReportItem"]:
         report_items: list[ReportItem] = []
+        saved_runs: dict[Path, cloudai.models.output.Run] | None = None
+        experiment_file = results_root / "experiment.json"
+        if experiment_file.exists():
+            try:
+                experiment = cloudai.models.output.Experiment.model_validate_json(experiment_file.read_text())
+                saved_runs = {
+                    (results_root / Path(run.path).relative_to(experiment.path)).absolute(): run
+                    for test in experiment.tests
+                    for run in test.runs
+                }
+            except (OSError, ValueError) as exc:
+                logging.warning("Cannot read experiment status for scenario report: %s", exc)
         for tr in test_runs:
             ri = ReportItem(case_name(tr), tr.test.description)
             if tr.output_path.exists():
                 ri.logs_path = f"./{tr.output_path.relative_to(results_root)}"
             if metadata := load_system_metadata(tr.output_path, results_root):
                 ri.nodes = metadata.slurm.node_list
-            status = tr.test.was_run_successful(tr)
-            ri.is_successful = status.is_successful
-            ri.error_message = status.error_message
+            if saved_runs is not None:
+                if saved_run := saved_runs.get(tr.output_path.absolute()):
+                    ri.status = saved_run.status
+                    ri.error_message = saved_run.error_message
+                if ri.status in ("completed", "failed"):
+                    ri.is_successful = ri.status == "completed"
+            else:
+                result = tr.test.was_run_successful(tr)
+                ri.is_successful = result.is_successful
+                ri.error_message = result.error_message
+                ri.status = "completed" if result.is_successful else "failed"
             report_items.append(ri)
 
         return report_items
@@ -125,13 +147,17 @@ class StatusReporter(Reporter):
         for col in ["Case", "Status", "Details"]:
             table.add_column(col, overflow="fold")
 
-        for tr in self.trs:
-            tr_status = tr.test.was_run_successful(tr)
-            sts_text = f"[bold]{'[green]PASSED[/green]' if tr_status.is_successful else '[red]FAILED[/red]'}[/bold]"
+        for tr, item in zip(self.trs, ReportItem.from_test_runs(self.trs, self.results_root), strict=True):
+            if item.status == "completed":
+                sts_text = "[bold][green]PASSED[/green][/bold]"
+            elif item.status == "failed":
+                sts_text = "[bold][red]FAILED[/red][/bold]"
+            else:
+                sts_text = f"[bold][yellow]{item.status.upper()}[/yellow][/bold]"
             display_path = str(tr.output_path.absolute())
             with contextlib.suppress(ValueError):
                 display_path = str(tr.output_path.absolute().relative_to(Path.cwd()))
-            details_text = f"\n{tr_status.error_message}" if tr_status.error_message else ""
+            details_text = f"\n{item.error_message}" if item.error_message else ""
             columns = [tr.name, sts_text, f"{display_path}{details_text}"]
             table.add_row(*columns)
 

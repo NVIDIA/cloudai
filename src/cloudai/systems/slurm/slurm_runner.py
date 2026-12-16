@@ -61,6 +61,7 @@ class SlurmRunner(BaseRunner):
             path=str(tr.output_path.absolute()),
             jobid=str(job.id),
             status=status,
+            error_message=result.error_message if result is not None and not result.is_successful else "",
             metrics=metrics,
             start=self._output_timestamp(metadata.start_time) if metadata is not None else None,
             finish=self._output_timestamp(metadata.end_time) if metadata is not None else None,

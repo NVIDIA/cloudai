@@ -200,6 +200,8 @@ class BaseRunner(ABC):
             tr (TestRun): The test to start after a delay.
             delay (int): Delay in seconds before starting the test.
         """
+        if self.shutting_down:
+            return
         logging.debug(f"Delayed start for test {tr.name} by {delay} seconds.")
         time.sleep(delay)
         self.submit_test(tr)
@@ -349,6 +351,9 @@ class BaseRunner(ABC):
 
         logging.debug(f"Monitoring {len(self.jobs)} jobs")
         for job, job_status_result in self.poll_jobs():
+            if self.shutting_down:
+                logging.info(f"Job stopped during shutdown: {job.test_run.name}")
+                continue
             logging.debug(f"Job {job.id} for test {job.test_run.name} completed ({self.mode=})")
             if not job_status_result.is_successful:
                 error_message = f"Job {job.id} for test {job.test_run.name} failed: {job_status_result.error_message}"
