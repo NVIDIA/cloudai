@@ -23,7 +23,15 @@ from typing import Any, Dict, List, Optional, cast, final
 
 import toml
 
-from cloudai.core import CommandGenStrategy, Registry, System, TestRun, TestScenario
+from cloudai.core import (
+    TELEMETRY_WINDOW_FILE,
+    CommandGenStrategy,
+    Registry,
+    System,
+    TelemetrySource,
+    TestRun,
+    TestScenario,
+)
 from cloudai.models.scenario import TestRunDetails
 
 from .slurm_system import SlurmSystem
@@ -41,6 +49,10 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
     CONTAINER_MOUNT_INSTALL = "/cloudai_install"
     CONTAINER_MOUNT_OUTPUT = "/cloudai_run_results"
     CONTAINER_MOUNT_HF_HOME = "/cloudai_install/huggingface"
+    TELEMETRY_DATE_CMD = "date +%Y-%m-%dT%H:%M:%S.%3N%:z"  # a TOML datetime, so the window file parses as is
+    TELEMETRY_MARK = "cloudai_telemetry_mark"
+    TELEMETRY_STEP_PREFIX = "cloudai-telemetry-"
+    TELEMETRY_START_TIMEOUT_S = 30
 
     def __init__(self, system: System, test_run: TestRun) -> None:
         """
@@ -119,7 +131,7 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
             command_list = [pre_test_command, "if [ $PRE_TEST_SUCCESS -eq 1 ]; then"]
             indent = "    "
 
-        command_list.append(f"{indent}{srun_command}")
+        command_list.extend(f"{indent}{part}" for part in self._telemetry_window(srun_command))
 
         if self.test_run.post_test:
             post_test_command = self.gen_post_test(self.test_run.post_test, self.test_run.output_path)
@@ -364,6 +376,112 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         )
         return "\n".join([runtime_command, host_command]) if runtime else host_command
 
+    def _live_telemetry_sources(self) -> list[TelemetrySource]:
+        """Return enabled telemetry sources that sample on the job nodes while the workload runs."""
+        sources: list[TelemetrySource] = []
+        for name, config in self.test_run.telemetry.items():
+            if not config.enable:
+                continue
+            source = Registry().telemetry_source(name, config, self.test_run.output_path)
+            if source.node_command():
+                sources.append(source)
+        return sources
+
+    def _telemetry_window(self, workload_command: str) -> list[str]:
+        """
+        Record the time right before and right after the workload, leaving its exit code untouched.
+
+        The script writes these times to a file instead of CloudAI reading them from Slurm accounting because
+        accounting times of the job include the hooks and the sampler start-up, accounting times of steps are whole
+        seconds and a workload may be several steps, and the file keeps the results directory self-contained.
+
+        By default the window is the whole workload command. A workload that wants a narrower one, for example
+        only its benchmark and not the start of its servers, passes that part of its command through this
+        method when it builds the command; a command that already holds a window is returned as it is.
+        """
+        if not self._live_telemetry_sources() or f"{self.TELEMETRY_MARK} start" in workload_command:
+            return [workload_command]
+        return [f"{self.TELEMETRY_MARK} start", workload_command, f"{self.TELEMETRY_MARK} end"]
+
+    def _telemetry_start_cmd(self, sources: list[TelemetrySource]) -> str:
+        """Start one background sampler step per source and wait until every node has written its first sample."""
+        telemetry_path = self.test_run.output_path.absolute() / "telemetry"
+        window_path = telemetry_path / TELEMETRY_WINDOW_FILE
+
+        num_nodes, _ = self.get_cached_nodes_spec()
+        srun_prefix = ["srun", "--export=ALL", "--mpi=none", "--overlap"]
+        if not self.nodelist_in_use:
+            srun_prefix.append(f"-N{num_nodes}")
+        if self.system.extra_srun_args:
+            srun_prefix.append(self.system.extra_srun_args)
+        if self.test_run.extra_srun_args:
+            srun_prefix.append(self.test_run.extra_srun_args)
+        srun_prefix.extend([f"--ntasks={num_nodes}", "--ntasks-per-node=1"])
+
+        output_dirs = [source.output_dir.absolute() for source in sources]
+        lines = [
+            "# Telemetry: sample counters on every node, in the background, until the end of this script.",
+            f"rm -rf {telemetry_path}",  # never read counters left by an earlier run
+            f"mkdir -p {' '.join(str(output_dir) for output_dir in output_dirs)}",
+            f'echo "num_nodes = {num_nodes}" > {window_path}',
+            # Keeps the exit code of the command before it, so it can follow the workload.
+            f'{self.TELEMETRY_MARK}() {{ local rc=$?; echo "$1 = $({self.TELEMETRY_DATE_CMD})" >> {window_path}; '
+            "return $rc; }",
+            "CLOUDAI_TELEMETRY_PIDS=()",
+        ]
+        for source, output_dir in zip(sources, output_dirs, strict=True):
+            # "srun ... &" starts a step of this job without waiting for it. --overlap lets it share the nodes
+            # with the workload's step, and the step name is how the end of the script finds it again.
+            sampler = " ".join(
+                [
+                    *srun_prefix,
+                    f"--job-name={self.TELEMETRY_STEP_PREFIX}{source.name}",
+                    f"--output={output_dir / 'node-%N.csv'}",
+                    f"--error={output_dir / 'node-%N.err'}",
+                    str(source.node_command()),
+                ]
+            )
+            # srun reports the cancelled sampler step on its own stderr; keep that out of the job's stderr.
+            # $! is the PID of that srun: the end of the script waits for it, and signals it if Slurm cannot be asked.
+            lines.extend([f"{sampler} 2>>{output_dir / 'srun.err'} &", "CLOUDAI_TELEMETRY_PIDS+=($!)"])
+        started = f"find {telemetry_path} -name 'node-*.csv' -size +0c | wc -l"
+        lines.extend(
+            [
+                f"for _ in $(seq {self.TELEMETRY_START_TIMEOUT_S * 2}); do",
+                f'    [ "$({started})" -ge {num_nodes * len(sources)} ] && break',
+                "    sleep 0.5",
+                "done",
+            ]
+        )
+        return "\n".join(lines)
+
+    def _telemetry_stop_cmd(self) -> str:
+        """Close the workload window if the workload did not, stop the samplers and keep the workload's exit code."""
+        window_path = self.test_run.output_path.absolute() / "telemetry" / TELEMETRY_WINDOW_FILE
+        sampler_steps = (
+            'squeue --noheader --steps --job "$SLURM_JOB_ID" --format="%i %j" 2>/dev/null '
+            f"| awk '$2 ~ /^{self.TELEMETRY_STEP_PREFIX}/ {{ print $1 }}'"
+        )
+        cancel_steps = "scancel --signal=TERM $CLOUDAI_TELEMETRY_STEPS 2>/dev/null"
+        return "\n".join(
+            [
+                "# Telemetry: stop the samplers. The job must end with the exit code of the workload block above,",
+                "# not with the one of the commands below, so it is saved first and used for the final exit.",
+                "CLOUDAI_WORKLOAD_RC=$?",
+                # The workload writes "end" itself; it is missing if the block exited before reaching that line.
+                f"grep -q '^end = ' {window_path} || {self.TELEMETRY_MARK} end",
+                # The samplers never end on their own. Ask Slurm to end their steps; if the steps cannot be listed
+                # or cancelled, signal the sruns instead, which makes each srun end its step.
+                f"CLOUDAI_TELEMETRY_STEPS=$({sampler_steps})",
+                f'if [ -z "$CLOUDAI_TELEMETRY_STEPS" ] || ! {cancel_steps}; then',
+                '    kill "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+                "fi",
+                # The sruns return once their steps are gone, which is when the sample files are complete.
+                'wait "${CLOUDAI_TELEMETRY_PIDS[@]}" 2>/dev/null',
+                "exit $CLOUDAI_WORKLOAD_RC",
+            ]
+        )
+
     def _enable_vboost_cmd(self) -> str:
         num_nodes, _ = self.system.get_nodes_by_spec(self.test_run.nnodes, self.test_run.nodes)
         return " ".join(
@@ -403,7 +521,14 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
         batch_script_content.extend([self._ranks_mapping_cmd(), ""])
         batch_script_content.extend([self._metadata_cmd(), ""])
 
-        batch_script_content.append(srun_command)
+        telemetry_sources = self._live_telemetry_sources()
+        if telemetry_sources:
+            batch_script_content.extend([self._telemetry_start_cmd(telemetry_sources), ""])
+            srun_command = "\n".join(self._telemetry_window(srun_command))
+            # A subshell, so that an "exit" in the workload block still reaches the commands that stop the samplers.
+            batch_script_content.extend(["(", srun_command, ")", "", self._telemetry_stop_cmd()])
+        else:
+            batch_script_content.append(srun_command)
 
         batch_script_path = self.test_run.output_path / "cloudai_sbatch_script.sh"
         with batch_script_path.open("w") as batch_file:

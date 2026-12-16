@@ -396,6 +396,7 @@ class BaseRunner(ABC):
         Args:
             completed_job (BaseJob): The job that has just been completed.
         """
+        self._warn_if_telemetry_not_collected(completed_job.test_run)
         logging.info(
             f"Job completed: {completed_job.test_run.name} "
             f"(iteration {completed_job.test_run.current_iteration + 1} of {completed_job.test_run.iterations})"
@@ -408,6 +409,14 @@ class BaseRunner(ABC):
             self.submit_test(completed_job.test_run)
         else:
             self.handle_dependencies(completed_job)
+
+    def _warn_if_telemetry_not_collected(self, tr: TestRun) -> None:
+        enabled = [name for name, config in tr.telemetry.items() if config.enable]
+        if self.mode == "run" and enabled and not (tr.output_path / "telemetry").is_dir():
+            logging.warning(
+                f"Telemetry ({', '.join(enabled)}) is enabled for {tr.name}, but nothing was collected: "
+                "this system or workload does not collect telemetry, or the job did not start."
+            )
 
     def on_job_completion(self, job: BaseJob) -> None:
         """

@@ -30,6 +30,7 @@ from .system import System
 
 if TYPE_CHECKING:
     from ..models.scenario import ReportConfig
+    from ..models.telemetry import TelemetryConfig
     from ..models.workload import TestDefinition
     from .report_generation_strategy import ReportGenerationStrategy
 
@@ -102,6 +103,7 @@ class TestRun:
     extra_srun_args: str | None = None
     num_nodes_explicit: bool = False
     pin_nodes: bool = False
+    telemetry: dict[str, TelemetryConfig] = field(default_factory=dict)
 
     def __hash__(self) -> int:
         return hash(self.name + self.test.name + str(self.iterations) + str(self.current_iteration))

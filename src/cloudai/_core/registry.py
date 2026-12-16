@@ -20,6 +20,8 @@ import warnings
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, List, Set, Tuple, Type, cast
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ..configurator.base_agent import BaseAgent
     from ..models.scenario import ReportConfig
     from ..models.telemetry import TelemetryConfig
@@ -299,6 +301,10 @@ class Registry(metaclass=Singleton):
     def update_telemetry_source(self, name: str, source: type[TelemetrySource], config: type[TelemetryConfig]) -> None:
         self.telemetry_sources[name] = source
         self.telemetry_configs[name] = config
+
+    def telemetry_source(self, name: str, config: TelemetryConfig, run_path: Path) -> TelemetrySource:
+        """Create the source configured by a ``[telemetry.<name>]`` table for one run directory."""
+        return self.telemetry_sources[config.type or name](name, config, run_path)
 
     def add_reward_function(self, name: str, value: RewardFunction) -> None:
         if self.has_reward_function(name):

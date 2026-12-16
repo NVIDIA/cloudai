@@ -32,6 +32,7 @@ from cloudai.cli import setup_logging
 from cloudai.core import BaseInstaller, CommandGenStrategy, GitRepo, TestDefinition, TestRun, TestScenario
 from cloudai.models.scenario import TestRunDetails
 from cloudai.systems.slurm import SlurmCommandGenStrategy, SlurmRunner, SlurmSystem
+from cloudai.telemetry import NvidiaSmiTelemetryConfig
 from cloudai.workloads.ai_dynamo import (
     AIDynamoArgs,
     AIDynamoCmdArgs,
@@ -323,6 +324,7 @@ def build_special_test_run(
         "ucc",
         "ddlb",
         "nccl",
+        "nccl-telemetry",
         "sleep",
         "gpt-pre-test",
         "gpt-no-hook",
@@ -401,6 +403,18 @@ def test_req(request, slurm_system: SlurmSystem, partial_tr: partial[TestRun]) -
                 test_template_name="nccl",
                 cmd_args=NCCLCmdArgs(docker_image_url="nvcr.io#nvidia/pytorch:24.02-py3"),
             ),
+        ),
+        "nccl-telemetry": lambda: create_test_run(
+            partial_tr,
+            "nccl",
+            NCCLTestDefinition(
+                name="nccl",
+                description="nccl",
+                test_template_name="nccl",
+                cmd_args=NCCLCmdArgs(docker_image_url="nvcr.io#nvidia/pytorch:24.02-py3"),
+            ),
+            num_nodes=2,
+            telemetry={"nvidia_smi": NvidiaSmiTelemetryConfig(enable=True, interval_ms=500, counters=["power.draw"])},
         ),
         "ddlb": lambda: create_test_run(
             partial_tr,

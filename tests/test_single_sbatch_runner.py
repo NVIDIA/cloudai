@@ -16,6 +16,7 @@
 
 import copy
 import datetime
+import logging
 import re
 from pathlib import Path
 from typing import Generator, Optional, cast
@@ -32,6 +33,7 @@ from cloudai.configurator.env_params import EnvParams, EnvParamSpec
 from cloudai.core import JobStatusResult, Registry, System, TestRun, TestScenario
 from cloudai.systems.slurm import SingleSbatchRunner, SlurmJob, SlurmJobMetadata, SlurmSystem
 from cloudai.systems.slurm.slurm_metadata import SlurmStepMetadata
+from cloudai.telemetry import NvidiaSmiTelemetryConfig
 from cloudai.workloads.nccl_test import NCCLCmdArgs, NCCLTestDefinition
 from cloudai.workloads.nccl_test.slurm_command_gen_strategy import NcclTestSlurmCommandGenStrategy
 from cloudai.workloads.sleep import SleepCmdArgs, SleepTestDefinition
@@ -606,6 +608,32 @@ def test_run_cancels_job_when_shutdown_occurs_during_submission(sleep_tr: TestRu
 
     kill.assert_called_once_with(job)
     assert runner.jobs == []
+
+
+@pytest.mark.parametrize("enable", [True, False])
+def test_run_warns_once_that_telemetry_is_not_collected(
+    sleep_tr: TestRun, slurm_system: SlurmSystem, caplog: pytest.LogCaptureFixture, enable: bool
+) -> None:
+    second_tr = copy.deepcopy(sleep_tr)
+    second_tr.name = "second"
+    for tr in (sleep_tr, second_tr):
+        tr.telemetry = {"nvidia_smi": NvidiaSmiTelemetryConfig(enable=enable, counters=["power.draw"])}
+    tc = TestScenario(name="tc", test_runs=[sleep_tr, second_tr])
+    runner = SingleSbatchRunner(mode="run", system=slurm_system, test_scenario=tc, output_path=slurm_system.output_path)
+    runner.handle_dse = Mock()
+    runner.on_job_completion = Mock()
+
+    def submit_then_shut_down(_: TestRun) -> SlurmJob:
+        runner.shutdown()
+        return SlurmJob(sleep_tr, id=123)
+
+    runner._submit_test = Mock(side_effect=submit_then_shut_down)
+
+    with patch.object(SlurmSystem, "kill"), caplog.at_level(logging.WARNING):
+        runner.run()
+
+    message = "Telemetry (nvidia_smi) is enabled, but single-sbatch mode does not sample in the job"
+    assert caplog.text.count(message) == (1 if enable else 0)
 
 
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "unknown"])
