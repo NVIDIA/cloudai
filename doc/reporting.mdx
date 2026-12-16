@@ -76,6 +76,13 @@ Missing iteration lines produce no observations. This matches the per-test CSV r
 | `tests[].metrics` | Metrics when exactly one ordinary run completed successfully; otherwise empty. Use `tests[].runs[].metrics` for repeated runs. | Metrics from the successful step with the highest valid reward. |
 | `tests[].dse` | Not a configuration search. | Search space, selected step, and configuration. |
 
+Codegen cases use the same per-step run layout and trajectories as configuration searches. Their optional
+`tests[].codegen` object contains `best_step` and `best_commits` (repository URL to full Git commit hash),
+selected from successful evaluations by highest finite reward. Ties retain the earliest step.
+`tests[].metrics` contains that step's recorded measurements; `tests[].dse` remains `null`.
+Codegen trajectory metadata includes trial status and evaluation errors. The agent's keep/discard policy
+does not change which evaluated commit is reported as best.
+
 <Anchor id="nccl-dse-example" />
 
 ### NCCL DSE Example
