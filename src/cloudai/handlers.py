@@ -135,6 +135,18 @@ def _validate_parallel_dse_config(test_run: TestRun, system: System, max_paralle
     return None
 
 
+def _validate_codegen_config(test_run: TestRun, agent_class: type[BaseAgent], max_parallelism: int) -> str | None:
+    if not test_run.is_codegen_job:
+        return None
+    if not agent_class.supports_code_mutations:
+        return f"Agent '{test_run.test.agent}' does not support code mutations."
+    if test_run.param_space:
+        return "Codegen trials require scalar workload parameters and num_nodes."
+    if max_parallelism != 1:
+        return "Codegen trials require max_parallelism=1 to keep the mounted checkout stable."
+    return None
+
+
 def handle_dse_job(runner: Runner) -> int:
     registry = Registry()
 
@@ -164,7 +176,9 @@ def handle_dse_job(runner: Runner) -> int:
 
             agent_config_data = test_run.test.agent_config or {}
             agent_config = agent_class.get_config_class()(**agent_config_data)
-            parallel_error = _validate_parallel_dse_config(test_run, runner.runner.system, agent_config.max_parallelism)
+            parallel_error = _validate_codegen_config(test_run, agent_class, agent_config.max_parallelism) or (
+                _validate_parallel_dse_config(test_run, runner.runner.system, agent_config.max_parallelism)
+            )
             if parallel_error:
                 logging.error(parallel_error)
                 err = 1
@@ -176,7 +190,7 @@ def handle_dse_job(runner: Runner) -> int:
                 max_consecutive_rejected_proposals=agent_config.max_consecutive_rejected_proposals,
                 max_parallelism=agent_config.max_parallelism,
             )
-            if agent_config.start_action == "first":
+            if agent_config.start_action == "first" and not test_run.is_codegen_job:
                 logging.info(f"Using deterministic first sweep for the chosen agent: {env.first_sweep}.")
 
             agent = agent_class(env, agent_config)
@@ -201,6 +215,17 @@ def handle_dse_job(runner: Runner) -> int:
 
     logging.info("DSE is cancelled." if runner.runner.shutting_down else "All jobs are complete.")
     return 1 if runner.runner.shutting_down else err
+
+
+def handle_codegen_job(runner: Runner) -> int:
+    """Validate codegen scenario restrictions and reuse the search loop."""
+    if isinstance(runner.runner, SingleSbatchRunner):
+        logging.error("Codegen jobs are not supported with single-sbatch execution.")
+        return 1
+    if not all(tr.is_codegen_job for tr in runner.runner.test_scenario.test_runs):
+        logging.error("Mixing codegen and other job types is not allowed.")
+        return 1
+    return handle_dse_job(runner)
 
 
 def _record_run_failure(result_dir: Path, error: BaseException) -> None:
@@ -357,8 +382,11 @@ def execute_experiment(
 
         logging.info(scenario.pretty_print())
         logging.info(f"Scenario results will be stored at: {runner.runner.scenario_root}")
+        has_codegen = any(tr.is_codegen_job for tr in scenario.test_runs)
         has_dse = any(tr.is_dse_job for tr in scenario.test_runs)
-        if isinstance(runner.runner, SingleSbatchRunner) or not has_dse:
+        if has_codegen:
+            successful = handle_codegen_job(runner) == 0
+        elif isinstance(runner.runner, SingleSbatchRunner) or not has_dse:
             successful = runner.run()
         elif all(tr.is_dse_job for tr in scenario.test_runs):
             successful = handle_dse_job(runner) == 0

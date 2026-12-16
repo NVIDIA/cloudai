@@ -16,7 +16,7 @@
 
 import pytest
 
-from cloudai.core import TestRun
+from cloudai.core import GitRepo, TestRun
 from cloudai.systems.slurm.slurm_system import SlurmSystem
 from cloudai.workloads.nccl_test import NCCLCmdArgs, NCCLTestDefinition
 
@@ -50,3 +50,11 @@ def test_is_dse_job_dse_env_vars(tr: TestRun):
 def test_is_dse_job_num_nodes(tr: TestRun):
     tr.num_nodes = [1, 2]
     assert tr.is_dse_job is True
+
+
+def test_editable_repo_selects_codegen_without_sweeps(tr: TestRun):
+    tr.test.git_repos = [GitRepo(url="./repo", commit="a" * 40, editable=True, modifiable_files=["kernel.py"])]
+    assert tr.is_codegen_job
+    assert tr.test.is_codegen_job
+    assert not tr.is_dse_job
+    assert not tr.test.is_dse_job
