@@ -91,7 +91,8 @@ ngpus = 1
 
 In the scenario's `[[Tests]]` entry, set `test_name = "nccl_mpi"`, `num_nodes = 2`,
 and list the two assigned hosts in `nodes`, for example `["worker01", "worker02"]`.
-This launches eight ranks. All hosts need access to the benchmark binary and
+This launches eight ranks. If the assigned host list is larger, each trial uses
+the first `num_nodes` hosts in the listed order. All hosts need access to the benchmark binary and
 libraries. Global and per-trial environment settings are forwarded to the ranks.
 
 For sweeps, `max-busbw-in-place` and `max-busbw-out-of-place` return the highest

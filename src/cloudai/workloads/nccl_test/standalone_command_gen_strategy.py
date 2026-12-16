@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
-# Copyright (c) 2024-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
@@ -16,22 +16,20 @@
 
 import re
 import shlex
+from dataclasses import replace
 from pathlib import Path
 from typing import cast
 
 import toml
 
-from cloudai.core import CommandGenStrategy
+from cloudai.core import CommandGenStrategy, TestRun
 from cloudai.models.scenario import TestRunDetails
 
 from .nccl import NCCLTestDefinition
 
 
-class NcclTestStandaloneMPICommandGenStrategy(CommandGenStrategy):
-    """Launch nccl-tests directly on assigned hosts with Open MPI."""
-
-    def _command(self) -> str:
-        tr = self.test_run
+class NcclTestStandaloneMPICommandGenStrategy(CommandGenStrategy):  # noqa: D101
+    def _command(self, tr: TestRun) -> str:
         test = cast(NCCLTestDefinition, tr.test)
         mpi = test.standalone_mpi
         if mpi is None:
@@ -71,7 +69,8 @@ class NcclTestStandaloneMPICommandGenStrategy(CommandGenStrategy):
         for key, value in test.cmd_args.model_dump(exclude=metadata, exclude_none=True).items():
             if isinstance(value, list):
                 raise ValueError(f"Unresolved NCCL argument: {key}")
-            args.extend([f"--{key}", str(value)])
+            prefix = "-" if len(key) == 1 else "--"
+            args.extend([f"{prefix}{key}", str(value)])
         for key, value in test.extra_cmd_args.items():
             args.append(key)
             if value:
@@ -79,11 +78,12 @@ class NcclTestStandaloneMPICommandGenStrategy(CommandGenStrategy):
         return args
 
     def gen_exec_command(self) -> str:
-        command = self._command()
+        trial = replace(self.test_run, nodes=self.test_run.nodes[: self.test_run.nnodes])
+        command = self._command(trial)
         output = self.test_run.output_path
         full = f"{command} > {shlex.quote(str(output / 'stdout.txt'))} 2> {shlex.quote(str(output / 'stderr.txt'))}"
         output.mkdir(parents=True, exist_ok=True)
-        details = TestRunDetails.from_test_run(self.test_run, test_cmd=command, full_cmd=full)
+        details = TestRunDetails.from_test_run(trial, test_cmd=command, full_cmd=full)
         with (output / self.TEST_RUN_DUMP_FILE_NAME).open("w", encoding="utf-8") as stream:
             toml.dump(details.model_dump(exclude_none=True), stream)
         return full

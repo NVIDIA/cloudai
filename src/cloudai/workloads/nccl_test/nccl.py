@@ -109,9 +109,7 @@ class NCCLCmdArgs(CmdArgs):
     min_busbw: Optional[float] = None
 
 
-class StandaloneMPIConfig(BaseModel):
-    """Launch settings for a preinstalled MPI-enabled nccl-tests tree."""
-
+class StandaloneMPIConfig(BaseModel):  # noqa: D101
     model_config = ConfigDict(extra="forbid")
 
     launcher: str = "mpirun"

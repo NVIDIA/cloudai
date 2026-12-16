@@ -75,6 +75,7 @@ from cloudai.workloads.nccl_test import (
     NcclTestKubernetesJsonGenStrategy,
     NcclTestRunAIJsonGenStrategy,
     NcclTestSlurmCommandGenStrategy,
+    NcclTestStandaloneMPICommandGenStrategy,
 )
 from cloudai.workloads.nemo_launcher import (
     NeMoLauncherGradingStrategy,
@@ -161,6 +162,7 @@ CMD_GEN_STRATEGIES = {
     (StandaloneSystem, AiconfiguratorTestDefinition): AiconfiguratorStandaloneCommandGenStrategy,
     (StandaloneSystem, DynamoMockerTestDefinition): DynamoMockerStandaloneCommandGenStrategy,
     (StandaloneSystem, FioTestDefinition): FioStandaloneCommandGenStrategy,
+    (StandaloneSystem, NCCLTestDefinition): NcclTestStandaloneMPICommandGenStrategy,
     (LSFSystem, SleepTestDefinition): SleepLSFCommandGenStrategy,
     (SlurmSystem, TritonInferenceTestDefinition): TritonInferenceSlurmCommandGenStrategy,
     (SlurmSystem, NIXLBenchTestDefinition): NIXLBenchSlurmCommandGenStrategy,
