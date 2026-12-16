@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, List, Set, Tuple, Typ
 if TYPE_CHECKING:
     from ..configurator.base_agent import BaseAgent
     from ..models.scenario import ReportConfig
+    from ..models.telemetry import TelemetryConfig
     from ..models.workload import TestDefinition
     from ..reporter import Reporter
     from .base_installer import BaseInstaller
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     from .json_gen_strategy import JsonGenStrategy
     from .report_generation_strategy import ReportGenerationStrategy
     from .system import System
+    from .telemetry_source import TelemetrySource
 
 RewardFunction = Callable[[List[float]], float]
 
@@ -58,6 +60,8 @@ class Registry(metaclass=Singleton):
     reports_map: ClassVar[dict[Type[TestDefinition], Set[Type[ReportGenerationStrategy]]]] = {}
     scenario_reports: ClassVar[dict[str, type[Reporter]]] = {}
     report_configs: ClassVar[dict[str, ReportConfig]] = {}
+    telemetry_sources: ClassVar[dict[str, type[TelemetrySource]]] = {}
+    telemetry_configs: ClassVar[dict[str, type[TelemetryConfig]]] = {}
     reward_functions_map: ClassVar[dict[str, RewardFunction]] = {}
     reward_function_entrypoints_map: ClassVar[dict[str, Any]] = {}
     command_gen_strategies_map: ClassVar[dict[tuple[Type[System], Type[TestDefinition]], Type[CommandGenStrategy]]] = {}
@@ -283,6 +287,18 @@ class Registry(metaclass=Singleton):
             }.get(k, 1)
 
         return sorted(self.scenario_reports.items(), key=lambda kv: report_order(kv[0]))
+
+    def add_telemetry_source(self, name: str, source: type[TelemetrySource], config: type[TelemetryConfig]) -> None:
+        if name in self.telemetry_sources:
+            raise ValueError(
+                f"Duplicating telemetry source implementation for '{name}', "
+                "use 'update_telemetry_source()' for replacement."
+            )
+        self.update_telemetry_source(name, source, config)
+
+    def update_telemetry_source(self, name: str, source: type[TelemetrySource], config: type[TelemetryConfig]) -> None:
+        self.telemetry_sources[name] = source
+        self.telemetry_configs[name] = config
 
     def add_reward_function(self, name: str, value: RewardFunction) -> None:
         if self.has_reward_function(name):
