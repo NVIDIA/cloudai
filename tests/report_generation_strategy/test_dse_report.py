@@ -183,8 +183,12 @@ def untimed_grid_report(recorded_reader_report):
     return reporter, directory
 
 
-@pytest.mark.parametrize("reward", [float("nan"), 5], ids=["all-missing", "mixed"])
-def test_grid_report_with_missing_rewards_preserves_measured_metrics(untimed_grid_report, reward):
+@pytest.mark.parametrize(
+    "reward, failed_reward",
+    [(float("nan"), None), (float("nan"), 0), (5, 10)],
+    ids=["all-missing", "failed-only", "mixed"],
+)
+def test_grid_report_with_missing_rewards_preserves_measured_metrics(untimed_grid_report, reward, failed_reward):
     reporter, directory = untimed_grid_report
     case = reporter.test_scenario.test_runs[0]
     with (directory / trajectory_module.Trajectory.file_name).open("w", newline="") as stream:
@@ -192,8 +196,8 @@ def test_grid_report_with_missing_rewards_preserves_measured_metrics(untimed_gri
         writer.writerow(["step", "action", "reward", "observation"])
         writer.writerow([0, {"ngpus": 8}, float("nan"), [float("nan"), 7]])
         writer.writerow([1, {"ngpus": 2}, reward, [reward, 1]])
-        if math.isfinite(reward):
-            writer.writerow([2, {"ngpus": 4}, 10, [10, 8]])
+        if failed_reward is not None:
+            writer.writerow([2, {"ngpus": 4}, failed_reward, [10, 8]])
 
     (summary,) = build_dse_summaries(reporter.system, reporter.results_root, reporter.trs, [case])
     assert summary.observed_runtime == "n/a"
@@ -209,7 +213,12 @@ def test_grid_report_with_missing_rewards_preserves_measured_metrics(untimed_gri
     assert {"metric": "latency", "parameter": "ngpus", "points": [{"x": 2, "y": 1}, {"x": 8, "y": 7}]} in charts
     export = directory / f"{case.name}.toml"
     if math.isnan(reward):
-        assert len(charts) == 1
+        if failed_reward is None:
+            assert len(charts) == 1
+        else:
+            (chart,) = [chart for chart in charts if "rewards" in chart]
+            assert chart["rewards"] == [None, None, 0]
+            assert chart["best_index"] is None
         assert not export.exists()
         assert '<pre id="best-config-text-' not in html
         assert 'class="value-pill value-pill--selected"' not in html

@@ -35,8 +35,13 @@ each recorded `agent_metrics` value plotted against that parameter. For example,
 show bandwidth and latency separately even when only bandwidth determines the reward.
 Each iteration has its own plots. A missing reward does not hide a valid measurement. If no successful
 trial has a finite reward, the report selects no winner. Any existing best-config TOML is from an earlier export.
-Use `generate-report` to rebuild the plots from saved results. This replaces the HTML with the data
-currently available. Save a copy first if you need timing or savings figures after removing timing files.
+Failed trials can appear in the reward chart but cannot win.
+
+Use `generate-report` to rebuild plots from saved results. If any iteration has a reportable summary,
+the new HTML replaces the old report. Save a copy first if you need figures from timing files you plan
+to remove. If no iteration can be shown, for example because all trajectories are missing, the previous
+HTML stays in place. A trial can still qualify for a best-config TOML without timing or a plottable grid,
+so an older HTML report may show a different winner. Check the current trajectory before using an export.
 
 <Anchor id="unified-experiment-output" />
 

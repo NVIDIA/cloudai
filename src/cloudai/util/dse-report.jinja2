@@ -697,7 +697,7 @@
 
                     <div class="dse-box">
                         <h3>Reward Over Steps</h3>
-                        {% if summary.reward_chart_data.best_index is not none %}
+                        {% if summary.reward_chart_data.rewards | reject('none') | list %}
                             <div class="chart-shell">
                                 <canvas
                                     class="js-reward-chart"
