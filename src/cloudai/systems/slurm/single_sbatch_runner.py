@@ -200,7 +200,10 @@ class SingleSbatchRunner(SlurmRunner):
         sources = [tr.telemetry for tr in self.test_scenario.test_runs]
         enabled = sorted({name for tables in sources for name, config in tables.items() if config.enable})
         if enabled:
-            logging.warning(f"Telemetry ({', '.join(enabled)}) is enabled, but single-sbatch mode does not collect it.")
+            logging.warning(
+                f"Telemetry ({', '.join(enabled)}) is enabled, but single-sbatch mode does not sample in the job: "
+                "live sources collect nothing."
+            )
 
     def run(self):
         if self.shutting_down:
