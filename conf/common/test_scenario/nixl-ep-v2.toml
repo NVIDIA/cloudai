@@ -1,0 +1,22 @@
+name = "nixl-ep-v2"
+
+[[Tests]]
+id = "epv2.shrink-rejoin"
+num_nodes = 2
+time_limit = "00:15:00"
+name = "epv2-shrink-rejoin"
+description = "EPv2 elastic worker correctness"
+test_template_name = "NixlEPV2"
+
+  [Tests.cmd_args]
+  # Supply a shared image containing the EPv2 runtime and schema-v2 driver.
+  docker_image_url = "/shared/images/nixl-ep-v2.sqsh"
+  elastic_script = "/workspace/nixl/runtime/ep/tests/elastic/test_elastic_ep.py"
+  num_processes_per_node = 4
+  plan = "[[0,1,2,3,4,5,6,7], [4,5,6,7], [0,1,2,3,4,5,6,7]]"
+  max_scaleout_ranks = 2
+  max_scaleup_ranks = 8
+  num_tokens = 128
+  hidden = 7168
+  num_topk = 8
+  num_experts = 192

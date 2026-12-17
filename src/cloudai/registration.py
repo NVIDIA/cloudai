@@ -158,6 +158,12 @@ def register_all():
         NixlEPSlurmCommandGenStrategy,
         NixlEPTestDefinition,
     )
+    from cloudai.workloads.nixl_ep_v2 import (
+        NixlEPV2ComparisonReport,
+        NixlEPV2ReportGenerationStrategy,
+        NixlEPV2SlurmCommandGenStrategy,
+        NixlEPV2TestDefinition,
+    )
     from cloudai.workloads.nixl_kvbench import NIXLKVBenchSlurmCommandGenStrategy, NIXLKVBenchTestDefinition
     from cloudai.workloads.nixl_perftest import (
         NIXLKVBenchDummyReport,
@@ -251,6 +257,7 @@ def register_all():
     Registry().add_command_gen_strategy(SlurmSystem, NeMoRunTestDefinition, NeMoRunSlurmCommandGenStrategy)
     Registry().add_command_gen_strategy(SlurmSystem, NIXLBenchTestDefinition, NIXLBenchSlurmCommandGenStrategy)
     Registry().add_command_gen_strategy(SlurmSystem, NixlEPTestDefinition, NixlEPSlurmCommandGenStrategy)
+    Registry().add_command_gen_strategy(SlurmSystem, NixlEPV2TestDefinition, NixlEPV2SlurmCommandGenStrategy)
 
     Registry().add_command_gen_strategy(SlurmSystem, GPTTestDefinition, JaxToolboxSlurmCommandGenStrategy)
     Registry().add_command_gen_strategy(SlurmSystem, GrokTestDefinition, JaxToolboxSlurmCommandGenStrategy)
@@ -305,6 +312,7 @@ def register_all():
     Registry().add_test_definition("TritonInference", TritonInferenceTestDefinition)
     Registry().add_test_definition("NIXLBench", NIXLBenchTestDefinition)
     Registry().add_test_definition("NixlEP", NixlEPTestDefinition)
+    Registry().add_test_definition("NixlEPV2", NixlEPV2TestDefinition)
     Registry().add_test_definition("AIDynamo", AIDynamoTestDefinition)
     Registry().add_test_definition("BashCmd", BashCmdTestDefinition)
     Registry().add_test_definition("SRTSlurm", SRTSlurmTestDefinition)
@@ -335,6 +343,7 @@ def register_all():
     Registry().add_report(TritonInferenceTestDefinition, TritonInferenceReportGenerationStrategy)
     Registry().add_report(NIXLBenchTestDefinition, NIXLBenchReportGenerationStrategy)
     Registry().add_report(NixlEPTestDefinition, NixlEPReportGenerationStrategy)
+    Registry().add_report(NixlEPV2TestDefinition, NixlEPV2ReportGenerationStrategy)
     Registry().add_report(AIDynamoTestDefinition, AIDynamoReportGenerationStrategy)
     Registry().add_report(AiconfiguratorTestDefinition, AiconfiguratorReportGenerationStrategy)
     Registry().add_report(DynamoMockerTestDefinition, DynamoMockerReportGenerationStrategy)
@@ -369,6 +378,9 @@ def register_all():
         "nixl_ep_comparison",
         NixlEPComparisonReport,
         ComparisonReportConfig(enable=True),
+    )
+    Registry().add_scenario_report(
+        "nixl_ep_v2_comparison", NixlEPV2ComparisonReport, ComparisonReportConfig(enable=True)
     )
     Registry().add_scenario_report(
         "nccl_comparison", NcclComparisonReport, ComparisonReportConfig(enable=True, group_by=["subtest_name"])
