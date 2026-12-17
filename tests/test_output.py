@@ -30,6 +30,7 @@ def test_experiment_output_preserves_runs_and_finalizes_failure(
     start = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
     experiment = cloudai.models.output.Experiment(
         id="experiment",
+        uuid="custom-uuid",
         name="scenario",
         system_name="test-system",
         user="test-user",
@@ -83,6 +84,7 @@ def test_experiment_output_preserves_runs_and_finalizes_failure(
     stored = cloudai.models.output.Experiment.model_validate_json((tmp_path / "experiment.json").read_text())
     assert stored.model_dump() == {
         "id": "experiment",
+        "uuid": "custom-uuid",
         "name": "scenario",
         "system_name": "test-system",
         "user": "test-user",

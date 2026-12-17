@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import cast
@@ -85,6 +86,18 @@ def runner(slurm_system: SlurmSystem, test_scenario: TestScenario) -> MyRunner:
     return MyRunner(
         mode="dry-run", system=slurm_system, test_scenario=test_scenario, output_path=slurm_system.output_path
     )
+
+
+def test_experiment_uuid_is_generated_once_per_runner(
+    runner: MyRunner, slurm_system: SlurmSystem, test_scenario: TestScenario, tmp_path: Path
+) -> None:
+    first = runner.experiment_output.snapshot()
+    other = MyRunner("dry-run", slurm_system, test_scenario, tmp_path / "other")
+
+    assert first.uuid is not None
+    assert uuid.UUID(first.uuid).version == 4
+    assert other.experiment_output.snapshot().uuid != first.uuid
+    assert runner.experiment_output.snapshot().uuid == first.uuid
 
 
 @pytest.mark.parametrize("mode", ["run", "dry-run"])

@@ -16,9 +16,11 @@
 
 import collections.abc
 import datetime
+import json
 import pathlib
 import signal
 import tarfile
+import uuid
 
 import pytest
 import toml
@@ -147,9 +149,11 @@ def test_validate_scenario(
         ("run", True, "cancelled", 0),
     ],
 )
+@pytest.mark.parametrize("experiment_uuid", [None, "today", "сегодня / run\n#1"])
 @pytest.mark.usefixtures("mock_standalone_execution")
 def test_run_experiment(
     mode: str,
+    experiment_uuid: str | None,
     cancel_on_start: bool,
     expected_status: str,
     expected_runs: int,
@@ -178,6 +182,7 @@ def test_run_experiment(
         scenario_config,
         system_config,
         mode=mode,
+        experiment_uuid=experiment_uuid,
         on_start=on_start,
     )
 
@@ -190,6 +195,14 @@ def test_run_experiment(
     assert experiment.status == expected_status
     assert len(experiment.tests[0].runs) == expected_runs
     assert experiment.id == pathlib.Path(experiment.path).name
+    assert experiment.id.startswith("api-test_")
+    assert started_experiments[0].uuid == started_outputs[0].uuid == experiment.uuid
+    assert cloudai.api.get_experiment(experiment.id, system_config).uuid == experiment.uuid
+    if experiment_uuid is not None:
+        assert experiment.uuid == experiment_uuid
+    else:
+        assert experiment.uuid is not None
+        assert uuid.UUID(experiment.uuid).version == 4
     assert signal.getsignal(signal.SIGINT) == signal_handler
 
     if expected_status == "failed":
@@ -287,3 +300,22 @@ def test_get_experiment_rejects_invalid_input(
 
     with pytest.raises(ValueError, match=message):
         cloudai.api.get_experiment(exp_id, system_config)
+
+
+@pytest.mark.parametrize("experiment_uuid", [None, "today"])
+def test_get_experiment_uuid_compatibility(
+    system_config: pathlib.Path,
+    saved_experiment: tuple[cloudai.models.output.Experiment, pathlib.Path],
+    experiment_uuid: str | None,
+) -> None:
+    experiment, experiment_path = saved_experiment
+    data = experiment.model_dump()
+    if experiment_uuid is None:
+        data.pop("uuid")
+    else:
+        data["uuid"] = experiment_uuid
+    (experiment_path / "experiment.json").write_text(json.dumps(data))
+
+    first = cloudai.api.get_experiment(experiment.id, system_config)
+    second = cloudai.api.get_experiment(experiment.id, system_config)
+    assert first.uuid == second.uuid == experiment_uuid

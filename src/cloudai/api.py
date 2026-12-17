@@ -59,6 +59,7 @@ def run_experiment(
     *,
     mode: str = "run",
     single_sbatch: bool = False,
+    experiment_uuid: str | None = None,
     tests_dir: pathlib.Path | None = None,
     hook_dir: pathlib.Path | None = None,
     on_start: (
@@ -82,6 +83,7 @@ def run_experiment(
         parsed_scenario,
         mode=mode,
         single_sbatch=single_sbatch,
+        experiment_uuid=experiment_uuid,
     )
     cloudai.handlers.execute_experiment(runner, tests, on_start=on_start)
     return runner.runner.experiment_output.snapshot()

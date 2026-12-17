@@ -47,6 +47,7 @@ def handle_dry_run_and_run(args: argparse.Namespace) -> int:
             scenario,
             mode=args.mode,
             single_sbatch=args.single_sbatch,
+            experiment_uuid=args.experiment_uuid,
         )
     except (
         cloudai.core.MissingTestError,
@@ -175,6 +176,11 @@ output_dir_opt = click.option(
     type=click.Path(resolve_path=True, path_type=Path, writable=True, file_okay=False),
     help="Output directory",
 )
+experiment_uuid_opt = click.option(
+    "--experiment-uuid",
+    default=None,
+    help="Experiment UUID recorded in experiment.json; generated automatically when omitted.",
+)
 cache_without_check_opt = click.option(
     "--enable-cache-without-check",
     is_flag=True,
@@ -228,6 +234,7 @@ def uninstall(system_cfg: Path, tests_dir: Path, scenario_cfg: Path, hook_dir: P
 @output_dir_opt
 @cache_without_check_opt
 @single_sbatch_opt
+@experiment_uuid_opt
 def dry_run(
     system_cfg: Path,
     tests_dir: Path,
@@ -236,6 +243,7 @@ def dry_run(
     output_dir: Path,
     enable_cache_without_check: bool,
     single_sbatch: bool,
+    experiment_uuid: str | None,
 ):
     """Dry run a scenario without executing it."""
     args = argparse.Namespace(
@@ -247,6 +255,7 @@ def dry_run(
         mode="dry-run",
         enable_cache_without_check=enable_cache_without_check,
         single_sbatch=single_sbatch,
+        experiment_uuid=experiment_uuid,
     )
     exit(handle_dry_run_and_run(args))
 
@@ -256,6 +265,7 @@ def dry_run(
 @output_dir_opt
 @cache_without_check_opt
 @single_sbatch_opt
+@experiment_uuid_opt
 def run(
     system_cfg: Path,
     tests_dir: Path,
@@ -264,6 +274,7 @@ def run(
     output_dir: Path,
     enable_cache_without_check: bool,
     single_sbatch: bool,
+    experiment_uuid: str | None,
 ):
     """
     Run all the workloads from a scenario.
@@ -279,6 +290,7 @@ def run(
         mode="run",
         enable_cache_without_check=enable_cache_without_check,
         single_sbatch=single_sbatch,
+        experiment_uuid=experiment_uuid,
     )
     exit(handle_dry_run_and_run(args))
 

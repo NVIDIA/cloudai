@@ -79,6 +79,7 @@ class Experiment(pydantic.BaseModel):
     """Full scenario snapshot; changes to this model tree may require updating doc/reporting.mdx."""
 
     id: str
+    uuid: str | None = None
     name: str
     system_name: str
     user: str = ""

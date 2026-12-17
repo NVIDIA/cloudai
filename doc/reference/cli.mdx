@@ -44,6 +44,11 @@ cloudai run\
     --test-scenario conf/experimental/quickstart/nccl.toml
 ```
 
+Pass `--experiment-uuid dbe752ad-e4fb-4b7a-9567-97e8046d9984` to record `"dbe752ad-e4fb-4b7a-9567-97e8046d9984"` in the root `uuid` field of `experiment.json`.
+This option is available for both `run` and `dry-run`. When omitted, CloudAI generates a UUID4 string.
+Custom UUIDs are metadata strings; the experiment ID and result directory keep the generated
+`<scenario>_<timestamp>` name.
+
 <Anchor id="dry-run-1" />
 
 <Anchor id="dry-run" />

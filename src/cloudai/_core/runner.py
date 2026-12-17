@@ -52,6 +52,7 @@ class Runner:
         test_scenario: TestScenario,
         *,
         runner_class: type[BaseRunner] | None = None,
+        experiment_uuid: str | None = None,
     ):
         logging.info(f"Initializing Runner [{mode.upper()}] mode")
         if runner_class is None:
@@ -64,6 +65,9 @@ class Runner:
             self.runner = self.create_runner(mode, system, test_scenario)
         else:
             self.runner = self.create_runner(mode, system, test_scenario, runner_class=runner_class)
+
+        if experiment_uuid is not None:
+            self.runner.experiment_output.experiment.uuid = experiment_uuid
 
     def create_runner(
         self,

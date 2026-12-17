@@ -17,6 +17,7 @@
 import argparse
 import getpass
 import json
+import uuid
 from functools import partial
 from importlib.metadata import version
 from pathlib import Path
@@ -138,6 +139,7 @@ class TestInDryRun:
             output_dir=tmp_path,
             enable_cache_without_check=False,
             single_sbatch=False,
+            experiment_uuid=None,
             log_file="debug.log",
         )
         with (
@@ -197,8 +199,11 @@ class TestInDryRun:
             (results_output / "experiment.json").read_text()
         )
 
+        assert experiment.uuid is not None
+        assert uuid.UUID(experiment.uuid).version == 4
         assert experiment.model_dump() == {
             "id": results_output.name,
+            "uuid": experiment.uuid,
             "name": toml.load(scenario["path"])["name"],
             "system_name": "example-cluster",
             "user": getpass.getuser(),
