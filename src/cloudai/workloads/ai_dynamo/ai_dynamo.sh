@@ -39,6 +39,7 @@ declare -A aiperf_accuracy_args
 declare -A aiperf_accuracy_config
 
 lmcache_controller_cmd=""
+mp_port=""
 SHARED_NODE_DISAGG="false"
 
 declare -A dynamo_args
@@ -378,6 +379,11 @@ _parse_cli_pairs() {
         decode_config["${key#--decode-}"]="$2" ;;
       --lmcache-controller-cmd)
         lmcache_controller_cmd="$2" ;;
+      --mp-port) mp_port="$2" ;;
+      --mp-http-port) mp_http_port="$2" ;;
+      --mp-timeout) mp_timeout="$2" ;;
+      --mp-coordinator-port) mp_coordinator_port="$2" ;;
+      --mp-p2p-port) mp_p2p_port="$2" ;;
       --genai_perf-args-*)
         genai_perf_args["--${key#--genai_perf-args-}"]="$2" ;;
       --genai_perf-*)
@@ -864,12 +870,20 @@ manifest = json.loads(Path(sys.argv[1]).read_text())
 runtime_dir = Path(sys.argv[2])
 node_name = sys.argv[3]
 
+if os.environ.get("LMCACHE_MP_CONFIG_FILE") and "LMCACHE_CONFIG_FILE" in manifest:
+    manifest["LMCACHE_MP_CONFIG_FILE"] = {
+        **manifest.pop("LMCACHE_CONFIG_FILE"),
+        **manifest.get("LMCACHE_MP_CONFIG_FILE", {}),
+    }
+
 for config_var, replacements in manifest.items():
     source = Path(os.environ[config_var])
     target = runtime_dir / f"{source.stem}.{node_name}{source.suffix}"
 
     content = source.read_text()
     for old, new in replacements.items():
+        if config_var == "LMCACHE_MP_CONFIG_FILE":
+            old, new = (json.dumps(value)[1:-1] for value in (old, new))
         content = content.replace(old, new)
     target.write_text(content)
     print(f"export {config_var}={shlex.quote(str(target))}")
@@ -1506,6 +1520,15 @@ _resolve_aiperf_server_metrics_urls() {
       urls="${urls},http://${node}:${dynamo_args["dcgm-exporter-port"]}/metrics"
     done
   fi
+  if [[ -n "${mp_port:-}" ]]; then
+    local -A mp_metrics_nodes=()
+    local worker_nodes="${decode_config["node-list"]:-},${prefill_config["node-list"]:-}"
+    for node in $worker_nodes; do
+      [[ -z "$node" || -n "${mp_metrics_nodes[$node]:-}" ]] && continue
+      mp_metrics_nodes[$node]=1
+      urls="${urls},http://${node}:${mp_http_port}/metrics"
+    done
+  fi
   IFS="$IFS_SAVE"
 
   echo "$urls"
@@ -1682,7 +1705,7 @@ function launch_workload()
   local script="${workload_config_ref["--script"]}"
   export FRONTEND_URL="${dynamo_args["url"]}"
   export AIPERF_MODEL="${dynamo_args["model"]}"
-  export AIPERF_ENDPOINT="${dynamo_args["endpoint"]}"
+  export CLOUDAI_AIPERF_ENDPOINT="${dynamo_args["endpoint"]}"
   export AIPERF_FAILURE_MARKER="${FATAL_ERROR_MARKER}"
   export AIPERF_SERVER_METRICS_URLS="$(_resolve_aiperf_server_metrics_urls)"
 
@@ -1742,6 +1765,109 @@ function launch_workloads()
   mark_done
 }
 
+start_lmcache_mp() {
+  local node="$(_current_node_name)" peer
+  local prefix="${RESULTS_DIR}/lmcache-mp-${SLURM_JOB_ID}-${SLURM_STEP_ID:-batch}-${SLURM_RESTART_COUNT:-0}"
+  local url="http://127.0.0.1:${mp_http_port}" deadline=$((SECONDS + mp_timeout))
+  local -a peers
+  IFS=, read -ra peers <<< "${prefill_config["node-list"]},${decode_config["node-list"]}"
+  if _is_prefill_node || _is_decode_node; then
+    unset LMCACHE_CONFIG_FILE
+    mp_artifact="${prefix}-${node}"
+    trap 'stop_lmcache_mp' EXIT
+    trap 'exit 1' TERM INT
+    local -a peer_args=()
+    if [[ -n "${mp_coordinator_port:-}" ]]; then
+      local leader=""
+      for peer in "${peers[@]}"; do
+        if [[ -n "$peer" ]]; then leader="$peer"; break; fi
+      done
+      local coordinator_url="http://${leader}:${mp_coordinator_port}" node_ip
+      if [[ "$node" == "$leader" ]]; then
+        lmcache coordinator --host 0.0.0.0 --port "$mp_coordinator_port" > "${prefix}-coordinator.log" 2>&1 &
+        mp_coordinator_pid=$!
+      fi
+      while ! curl -fsS --max-time 1 "${coordinator_url}/healthz" >/dev/null 2>&1; do
+        [[ ! -f "$FATAL_ERROR_MARKER" ]] || return 1
+        if (( SECONDS >= deadline )) || { [[ -n "${mp_coordinator_pid:-}" ]] && ! kill -0 "$mp_coordinator_pid" 2>/dev/null; }; then
+          mark_failed "LMCache MP coordinator not ready at ${coordinator_url}"
+          return 1
+        fi
+        sleep 1
+      done
+      node_ip=$(python3 -c 'import socket,sys; print(socket.gethostbyname(sys.argv[1]))' "$node") || {
+        mark_failed "Cannot resolve LMCache MP advertise address for ${node}"; return 1
+      }
+      peer_args=(--instance-id "$node" --coordinator-url "$coordinator_url" --coordinator-advertise-ip "$node_ip"
+        --p2p-advertise-url "${node_ip}:${mp_p2p_port}" --p2p-listen-url "0.0.0.0:${mp_p2p_port}")
+    fi
+    python3 - "$LMCACHE_MP_CONFIG_FILE" "${mp_artifact}.argv.json" "${peer_args[@]}" > "${prefix}-${node}.log" 2>&1 <<'PY' &
+import json
+import os
+import sys
+from pathlib import Path
+
+command = json.loads(Path(sys.argv[1]).read_text())
+argv = [json.dumps(arg) if isinstance(arg, dict) else arg for arg in command] + sys.argv[3:]
+Path(sys.argv[2]).write_text(json.dumps(argv, indent=2))
+os.execvp(argv[0], argv)
+PY
+    mp_pid=$!
+    while ! curl -fsS --max-time 1 "${url}/healthcheck" >/dev/null 2>&1; do
+      if ! kill -0 "$mp_pid" 2>/dev/null || (( SECONDS >= deadline )); then
+        mark_failed "LMCache MP server not ready on ${node}"
+        return 1
+      fi
+      sleep 1
+    done
+    curl -fsS --max-time 2 "${url}/metrics" > "${mp_artifact}.initial.metrics" || log "MP initial metrics unavailable"
+    touch "${mp_artifact}.ready" || return 1
+    (
+      while [[ ! -f "$DONE_MARKER" && ! -f "$FATAL_ERROR_MARKER" ]]; do
+        kill -0 "$mp_pid" 2>/dev/null || { mark_failed "LMCache MP server exited on ${node}"; exit 1; }
+        if [[ -n "${mp_coordinator_pid:-}" ]] && ! kill -0 "$mp_coordinator_pid" 2>/dev/null; then
+          mark_failed "LMCache MP coordinator exited on ${node}"; exit 1
+        fi
+        sleep 1
+      done
+    ) &
+    mp_monitor=$!
+  fi
+  for peer in "${peers[@]}"; do
+    [[ -n "$peer" ]] || continue
+    while [[ ! -f "${prefix}-${peer}.ready" ]]; do
+      [[ ! -f "$FATAL_ERROR_MARKER" ]] || return 1
+      if (( SECONDS >= deadline )); then
+        mark_failed "Timed out waiting for LMCache MP on ${peer}"
+        return 1
+      fi
+      sleep 1
+    done
+  done
+  [[ ! -f "$FATAL_ERROR_MARKER" ]]
+}
+
+stop_lmcache_mp() {
+  if [[ -n "${mp_monitor:-}" ]]; then
+    kill "$mp_monitor" 2>/dev/null
+    wait "$mp_monitor" 2>/dev/null
+  fi
+  if [[ -n "${mp_pid:-}" ]]; then
+    curl -fsS --max-time 2 "http://127.0.0.1:${mp_http_port}/metrics" > "${mp_artifact}.metrics" || log "MP metrics unavailable"
+  fi
+  local pid attempt
+  for pid in "${mp_pid:-}" "${mp_coordinator_pid:-}"; do
+    [[ -n "$pid" ]] || continue
+    kill "$pid" 2>/dev/null || true
+    for attempt in {1..20}; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.25
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  done
+}
+
 function main()
 {
   parse_args "$@"
@@ -1761,6 +1887,10 @@ function main()
   cd "$RESULTS_DIR" || { log "ERROR: Failed to cd to $RESULTS_DIR"; exit 1; }
 
   render_lmcache_config
+
+  if [[ -n "$mp_port" ]]; then
+    start_lmcache_mp || exit 1
+  fi
 
   log_gpu_utilization &
 

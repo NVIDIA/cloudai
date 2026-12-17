@@ -585,6 +585,41 @@ Both backends use `aiperf` as the default benchmark tool and support disaggregat
 
 <Anchor id="command-arguments" />
 
+### Node-local LMCache MP servers (Slurm, vLLM)
+
+Set `[cmd_args.lmcache_mp]` instead of `[cmd_args.lmcache]` to start one server per worker node.
+Use an image containing the LMCache server CLI and the vLLM MP connector. The launcher waits for all
+servers before starting workers. Workers default to `LMCacheMPConnector`. To keep a separate
+prefill/decode handoff, set the worker's `args.kv-transfer-config` explicitly. Its connectors are
+preserved; an MP connector (including inside a `MultiConnector`) inherits the server port unless
+it specifies its own port or server URLs. P2P is off by default. Set `p2p = true` in the
+same table to launch one coordinator on the first configured prefill node (or
+the first decode node without prefill). The coordinator uses `coordinator_port`
+(default 9300); each server advertises the IPv4 address resolved from its Slurm
+node name and `p2p_port` (default 8555). These addresses and ports must be
+reachable between worker nodes. Use this option only on a trusted job network.
+
+```toml
+[cmd_args.lmcache_mp]
+port = 5555
+http_port = 8088
+readiness_timeout = 120
+server_args = ["--l1-size-gb", "4"]
+```
+
+Use `[[cmd_args.lmcache_mp.l2_adapters]]` once per JSON adapter object; optional
+`l2_store_policy` and `l2_prefetch_policy` strings belong in the parent table.
+The server argument list and adapter list are literal configuration, not DSE axes.
+For node-specific adapter settings, place placeholders in the adapter values and
+emit replacements for `LMCACHE_MP_CONFIG_FILE` from the per-node startup command.
+In MP mode, existing startup commands that emit replacements for `LMCACHE_CONFIG_FILE`
+also target the MP server configuration; explicit MP replacements take precedence.
+Each node launches from its own resolved JSON without modifying the shared template.
+
+Set `server-metrics = "auto"` in the AIPerf arguments to collect each worker node's MP metrics
+during that phase. This exposes the MP HTTP port on the worker network so a separate benchmark
+node can scrape it. Use it on a trusted job network. With P2P disabled, the connector port remains local.
+
 ### Command Arguments
 
 <Markdown src="/generated/cloudai.workloads.ai-dynamo.ai-dynamo.aidynamocmdargs.mdx" />
