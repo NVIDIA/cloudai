@@ -644,7 +644,7 @@ def test_generated_script_closes_the_window_and_keeps_the_exit_code(
     ]
 
 
-def test_telemetry_cleanup_path_is_quoted(strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path):
+def test_telemetry_paths_are_quoted(strategy_fixture: SlurmCommandGenStrategy, tmp_path: Path):
     tr = strategy_fixture.test_run
     tr.output_path = tmp_path / "run[1]"
     tr.output_path.mkdir()
@@ -652,7 +652,11 @@ def test_telemetry_cleanup_path_is_quoted(strategy_fixture: SlurmCommandGenStrat
 
     lines = write_sbatch(strategy_fixture)
 
-    assert f"rm -rf '{tr.output_path.absolute()}/telemetry'" in lines
+    telemetry = tr.output_path.absolute() / "telemetry"
+    assert f"rm -rf '{telemetry}'" in lines
+    assert f"mkdir -p '{telemetry}/nvidia_smi'" in lines
+    assert any(f"> '{telemetry}/window.toml'" in line for line in lines)
+    assert any(f"--output='{telemetry}/nvidia_smi'/node-%N.csv" in line for line in lines)
 
 
 def test_telemetry_sampler_follows_nodelist_and_extra_srun_args(slurm_system: SlurmSystem, testrun_fixture: TestRun):
