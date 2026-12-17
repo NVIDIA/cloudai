@@ -1,0 +1,192 @@
+<Anchor id="collect-telemetry" />
+
+Collect system counters next to a workload and keep the raw data with the run's results. A source either
+samples on every job node while the workload runs (`nvidia_smi`) or queries a monitoring store after the job
+has ended (`prometheus`).
+
+<Note>
+
+Use Slurm with one job per case. CloudAI skips telemetry in `--single-sbatch` mode and for workloads
+that submit their own jobs without a CloudAI workload window.
+
+</Note>
+
+<Anchor id="enable-a-telemetry-source" />
+
+## Enable a telemetry source
+
+Telemetry is off by default. Enable a source in the system configuration to collect on every case:
+
+```toml
+[telemetry.nvidia_smi]
+enable = true
+interval_ms = 1000
+counters = ["power.draw", "utilization.gpu", "memory.used"]
+```
+
+After the run, each case directory holds one `telemetry/nvidia_smi/node-<hostname>.csv` per job node.
+See [Find the raw samples](#find-the-raw-samples).
+
+- `counters` lists the counters to collect, named as the source names them. An enabled source needs at least one.
+  For `nvidia_smi` they are `nvidia-smi --query-gpu` field names. Run `nvidia-smi --help-query-gpu` on a compute node
+  to list them. CloudAI passes the names through unchanged.
+- `interval_ms` is the sampling interval and defaults to `1000`.
+- The table name identifies the source and names its results directory. `window.toml` is reserved for
+  the workload times. To use an alias or collect two sets of counters, specify `type`.
+
+```toml
+[telemetry.gpu_power]
+type = "nvidia_smi"
+enable = true
+interval_ms = 100
+counters = ["power.draw"]
+```
+
+A `[telemetry.<name>]` table in a test scenario replaces the system's table of the same name for that scenario.
+To disable a source whose table name matches its type, set `enable = false` in the scenario.
+
+```toml
+[telemetry.nvidia_smi]
+enable = false
+```
+
+For an alias such as `gpu_power`, repeat `type` in the scenario, even when disabling the source.
+
+```toml
+[telemetry.gpu_power]
+type = "nvidia_smi"
+enable = false
+```
+
+<Anchor id="how-telemetry-is-collected" />
+
+## How telemetry is collected
+
+```mermaid
+flowchart LR
+    C["cloudai run<br/>telemetry tables"]
+    J["Slurm job<br/>workload and samplers"]
+    P["Prometheus server"]
+    D["case directory<br/>telemetry/"]
+    C -->|"sbatch: job script"| J
+    J -->|"window.toml"| D
+    J -->|"nvidia_smi: one CSV per node"| D
+    C -->|"query_range: window and job nodes"| P
+    P -->|"prometheus: one file per counter"| D
+```
+
+1. CloudAI reads the enabled `[telemetry.<name>]` tables of the system and the test scenario.
+2. The job script records when the workload command starts and ends in `window.toml`.
+3. A live source (`nvidia_smi`) samples on every job node from before the workload until the job ends.
+4. A post-mortem source (`prometheus`) is queried when the job has completed, for the recorded window
+   and the job's nodes. CloudAI skips the query if the window is missing or invalid. The full allocation
+   can include setup and teardown outside the workload.
+5. Each source keeps its raw output in its own directory under `telemetry/` in the case directory.
+
+To collect from a source that is not built in, see [Add a telemetry source](/extend/telemetry-source).
+
+<Anchor id="query-a-prometheus-store-after-the-job" />
+
+## Query a Prometheus store after the job
+
+Point `url` at a Prometheus-compatible server reachable from the CloudAI runner. Set `node_label`
+(default `host`) to a label whose values match Slurm node names exactly. A value like `node01:9100`
+will not match `node01`.
+
+```toml
+[telemetry.cluster_prom]
+type = "prometheus"
+enable = true
+url = "http://prometheus.example.org:9090"
+node_label = "host"
+interval_ms = 1000
+counters = ["node_network_transmit_bytes_total", "tx_bps"]
+
+[telemetry.cluster_prom.queries]
+tx_bps = 'sum by (host) (rate(node_network_transmit_bytes_total{host=~"$nodes"}[1m])) * 8'
+```
+
+This collects the byte counter for each interface and the combined transmit rate in bits per second
+for each node. Look for `node_network_transmit_bytes_total.json.gz` and `tx_bps.json.gz` in
+`telemetry/cluster_prom/` under the case directory.
+
+- For a metric name, CloudAI adds the node matcher. In a PromQL expression, use `$nodes` inside
+  a regex matcher. Without it, the server may send data for the entire cluster.
+- Keep the node label when aggregating. CloudAI saves only series for allocated nodes. The reader combines
+  the remaining labels, including the metric name when present, into a URL-encoded device identifier.
+- If another metric uses a different node label, add its name to `counters` and override the label
+  for that query. For example, add `gpu_power` to collect power from a GPU exporter.
+
+```toml
+[telemetry.cluster_prom.queries.gpu_power]
+query = 'DCGM_FI_DEV_POWER_USAGE{Hostname=~"$nodes"}'
+node_label = "Hostname"
+```
+
+### Choose the query interval and timeouts
+
+Each counter uses **one range request**. Splitting the time range can change values at request
+boundaries. The full response must fit in the runner's memory and within the server's query limits.
+
+| Option | Default | How to choose |
+| --- | --- | --- |
+| `interval_ms` | `1000` | Increase the step for long jobs. An hour at a one-second step requests 3,601 points per series, including both ends. A step shorter than the scrape interval can repeat values. |
+| `settle_s` | `0` | Allow at least one scrape interval plus ingestion delay to avoid stale values at the end. CloudAI waits only for the remaining time after the workload ends. |
+| `timeout_s` | `60` | Each source shares this budget across its counters after settling. Each request uses the time left as its connection and read timeout. CloudAI skips later requests once the budget runs out. |
+
+The runner waits for collection before polling other jobs. A response that keeps sending data can
+last longer than `timeout_s`. To reduce the response size, select fewer devices or aggregate by node
+in PromQL as in `tx_bps`.
+
+### Check the samples
+
+- A failed query leaves an entry in `errors.txt`. Other counters can still succeed and the workload
+  keeps its exit status. Check the node label first if no series match. For native histograms, query
+  a floating-point result such as a quantile.
+- When some job nodes have no matching series, CloudAI logs a warning and saves the others.
+  `samples(counter)` returns finite values at the timestamps returned by the store. It leaves gaps
+  in place. Before computing a summary, check the expected nodes, devices and time coverage.
+- Each gzip file contains one JSON object with the workload `start` and its UTC offset, the effective
+  `node_label` and the matching Prometheus `series` with their `metric` labels and `values` pairs.
+  The reader uses the saved label and offset even if you change the configuration.
+
+<Anchor id="find-the-raw-samples" />
+
+## Find the raw samples
+
+The job script replaces the `telemetry` directory when it reuses a case directory. Copy any samples
+you want to keep before repeating the case in the same location.
+
+```text
+<case directory>/telemetry/
+  window.toml                 # start and end of the workload
+  nvidia_smi/
+    node-<hostname>.csv       # nvidia-smi CSV output, one file per node
+    node-<hostname>.err
+    srun.err
+```
+
+A `prometheus` source named `cluster_prom` adds:
+
+```text
+<case directory>/telemetry/
+  cluster_prom/
+    <counter>.json.gz         # job series, node label and start time with the cluster UTC offset
+    errors.txt                # only if a query failed
+```
+
+The CSV files are written by `nvidia-smi` and are not converted:
+
+```text
+timestamp, index, uuid, power.draw [W], utilization.gpu [%], memory.used [MiB]
+2026/12/08 19:46:17.426, 0, GPU-00000000-0000-0000-0000-000000000000, 226.43 W, 0 %, 0 MiB
+2026/12/08 19:46:17.427, 1, GPU-00000000-0000-0000-0000-000000000001, 194.82 W, 97 %, 1024 MiB
+```
+
+- `window.toml` records the start, end and node count for the workload block. The standard Slurm
+  script excludes pre-test and post-test hooks. A workload that builds its own block can include
+  setup or teardown. Live samplers cover the hooks as well.
+- The samplers are stopped when the job script ends. Slurm accounting shows their steps as cancelled and
+  `srun.err` records the cancellation. The job's exit code is the workload's.
+
+Telemetry is part of the case directory, so the [S3 upload report](/reporting) uploads it with the other results.

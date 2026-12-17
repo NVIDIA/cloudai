@@ -23,7 +23,15 @@ import toml
 
 import cloudai.models.output
 import cloudai.output
-from cloudai.core import BaseJob, BaseRunner, JobStatusResult, System, TestRun, TestScenario
+from cloudai.core import (
+    BaseJob,
+    BaseRunner,
+    JobStatusResult,
+    System,
+    TestRun,
+    TestScenario,
+    collect_telemetry_after_job,
+)
 
 from .slurm_command_gen_strategy import SlurmCommandGenStrategy
 from .slurm_job import SlurmJob
@@ -33,6 +41,8 @@ from .slurm_system import SlurmSystem
 
 class SlurmRunner(BaseRunner):
     """Implementation of the Runner for a system using Slurm."""
+
+    supports_telemetry = True
 
     def __init__(self, mode: str, system: System, test_scenario: TestScenario, output_path: Path) -> None:
         super().__init__(mode, system, test_scenario, output_path)
@@ -113,6 +123,8 @@ class SlurmRunner(BaseRunner):
         self.store_job_metadata(slurm_job)
 
         tr = slurm_job.test_run
+        if self.mode == "run" and self.supports_telemetry:
+            collect_telemetry_after_job(tr, slurm_job.nodes)
         if self.mode == "run" and tr.pin_nodes and tr.name not in self.pinned_nodes:
             if not slurm_job.nodes:
                 logging.error("Cannot pin test case '%s': the job has no recorded node allocation", tr.name)

@@ -15,8 +15,12 @@
 # limitations under the License.
 
 from .nvidia_smi import NvidiaSmiTelemetryConfig, NvidiaSmiTelemetrySource
+from .prometheus import PrometheusQuery, PrometheusTelemetryConfig, PrometheusTelemetrySource
 
 __all__ = [
     "NvidiaSmiTelemetryConfig",
     "NvidiaSmiTelemetrySource",
+    "PrometheusQuery",
+    "PrometheusTelemetryConfig",
+    "PrometheusTelemetrySource",
 ]
