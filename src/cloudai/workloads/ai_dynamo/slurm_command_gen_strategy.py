@@ -396,7 +396,7 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
 
                 : "${{FRONTEND_URL:?FRONTEND_URL is not set}}"
                 : "${{AIPERF_MODEL:={self.td.cmd_args.dynamo.model}}}"
-                : "${{AIPERF_ENDPOINT:={self.td.cmd_args.dynamo.endpoint}}}"
+                : "${{CLOUDAI_AIPERF_ENDPOINT:={self.td.cmd_args.dynamo.endpoint}}}"
                 : "${{AIPERF_FAILURE_MARKER:={self.CONTAINER_MOUNT_OUTPUT}/{self.td.failure_marker}}}"
                 """
             ).rstrip()
@@ -477,7 +477,7 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
 
             if not single_phase and idx < len(phases) - 1 and resolved_phase.health_check_between_phases:
                 health_probe_cmd = (
-                    '  if ! curl -fsS -X POST "${FRONTEND_URL}/${AIPERF_ENDPOINT}" '
+                    '  if ! curl -fsS -X POST "${FRONTEND_URL}/${CLOUDAI_AIPERF_ENDPOINT}" '
                     "-H 'Content-Type: application/json' "
                     '-d "{\\"model\\":\\"${AIPERF_MODEL}\\",\\"messages\\":[{\\"role\\":\\"user\\",'
                     '\\"content\\":\\"ping\\"}],\\"stream\\":false,\\"max_tokens\\":1}" '
@@ -524,7 +524,13 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
             "--port",
             str(mp.port),
         ]
-        command.extend(["--http-host", "0.0.0.0" if mp.p2p else "127.0.0.1", "--http-port", str(mp.http_port)])
+        phases = self.td.cmd_args.aiperf_phases or [AIPerfPhase(name="aiperf")]
+        collect_metrics = any(
+            self._resolve_aiperf_phase(phase).args.model_dump(by_alias=True).get("server-metrics") == "auto"
+            for phase in phases
+        )
+        http_host = "0.0.0.0" if mp.p2p or collect_metrics else "127.0.0.1"
+        command.extend(["--http-host", http_host, "--http-port", str(mp.http_port)])
         for adapter in mp.l2_adapters:
             command.extend(["--l2-adapter", adapter])
         for option, value in [

@@ -1520,6 +1520,15 @@ _resolve_aiperf_server_metrics_urls() {
       urls="${urls},http://${node}:${dynamo_args["dcgm-exporter-port"]}/metrics"
     done
   fi
+  if [[ -n "${mp_port:-}" ]]; then
+    local -A mp_metrics_nodes=()
+    local worker_nodes="${decode_config["node-list"]:-},${prefill_config["node-list"]:-}"
+    for node in $worker_nodes; do
+      [[ -z "$node" || -n "${mp_metrics_nodes[$node]:-}" ]] && continue
+      mp_metrics_nodes[$node]=1
+      urls="${urls},http://${node}:${mp_http_port}/metrics"
+    done
+  fi
   IFS="$IFS_SAVE"
 
   echo "$urls"
@@ -1696,7 +1705,7 @@ function launch_workload()
   local script="${workload_config_ref["--script"]}"
   export FRONTEND_URL="${dynamo_args["url"]}"
   export AIPERF_MODEL="${dynamo_args["model"]}"
-  export AIPERF_ENDPOINT="${dynamo_args["endpoint"]}"
+  export CLOUDAI_AIPERF_ENDPOINT="${dynamo_args["endpoint"]}"
   export AIPERF_FAILURE_MARKER="${FATAL_ERROR_MARKER}"
   export AIPERF_SERVER_METRICS_URLS="$(_resolve_aiperf_server_metrics_urls)"
 

@@ -616,6 +616,10 @@ In MP mode, existing startup commands that emit replacements for `LMCACHE_CONFIG
 also target the MP server configuration; explicit MP replacements take precedence.
 Each node launches from its own resolved JSON without modifying the shared template.
 
+Set `server-metrics = "auto"` in the AIPerf arguments to collect each worker node's MP metrics
+during that phase. This exposes the MP HTTP port on the worker network so a separate benchmark
+node can scrape it. Use it on a trusted job network. With P2P disabled, the connector port remains local.
+
 ### Command Arguments
 
 <Markdown src="/generated/cloudai.workloads.ai-dynamo.ai-dynamo.aidynamocmdargs.mdx" />

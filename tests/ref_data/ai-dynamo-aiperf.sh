@@ -5,7 +5,7 @@ log() { echo "[$(date +%F\ %T) $(hostname)]: $*"; }
 
 : "${FRONTEND_URL:?FRONTEND_URL is not set}"
 : "${AIPERF_MODEL:=model}"
-: "${AIPERF_ENDPOINT:=v1/chat/completions}"
+: "${CLOUDAI_AIPERF_ENDPOINT:=v1/chat/completions}"
 : "${AIPERF_FAILURE_MARKER:=/cloudai_run_results/failure-marker.txt}"
 
 rm -rf /cloudai_run_results/aiperf_artifacts/round_1
@@ -30,7 +30,7 @@ if [[ "$phase_status" -eq 0 ]]; then
     log 'FATAL: failure marker found between AIPerf phases'
     exit 1
   fi
-  if ! curl -fsS -X POST "${FRONTEND_URL}/${AIPERF_ENDPOINT}" -H 'Content-Type: application/json' -d "{\"model\":\"${AIPERF_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"stream\":false,\"max_tokens\":1}" >/dev/null; then
+  if ! curl -fsS -X POST "${FRONTEND_URL}/${CLOUDAI_AIPERF_ENDPOINT}" -H 'Content-Type: application/json' -d "{\"model\":\"${AIPERF_MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"stream\":false,\"max_tokens\":1}" >/dev/null; then
     log 'FATAL: frontend health probe failed between AIPerf phases'
     exit 1
   fi
