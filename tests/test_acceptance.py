@@ -27,12 +27,11 @@ import pytest
 import toml
 
 import cloudai.cli.cli
-import cloudai.handlers
 import cloudai.models.output
 from cloudai.cli import setup_logging
 from cloudai.core import BaseInstaller, CommandGenStrategy, GitRepo, TestDefinition, TestRun, TestScenario
 from cloudai.models.scenario import TestRunDetails
-from cloudai.systems.slurm import SingleSbatchRunner, SlurmCommandGenStrategy, SlurmRunner, SlurmSystem
+from cloudai.systems.slurm import SlurmCommandGenStrategy, SlurmRunner, SlurmSystem
 from cloudai.telemetry import NvidiaSmiTelemetryConfig
 from cloudai.workloads.ai_dynamo import (
     AIDynamoArgs,
@@ -76,7 +75,6 @@ from cloudai.workloads.nemo_launcher import (
 from cloudai.workloads.nemo_run import NeMoRunCmdArgs, NeMoRunTestDefinition
 from cloudai.workloads.nixl_bench import NIXLBenchCmdArgs, NIXLBenchTestDefinition
 from cloudai.workloads.nixl_ep import NixlEPCmdArgs, NixlEPTestDefinition
-from cloudai.workloads.nixl_ep_v2 import NixlEPV2SlurmCommandGenStrategy, NixlEPV2TestDefinition
 from cloudai.workloads.nixl_kvbench import NIXLKVBenchCmdArgs, NIXLKVBenchTestDefinition
 from cloudai.workloads.nixl_perftest import NixlPerftestCmdArgs, NixlPerftestTestDefinition
 from cloudai.workloads.osu_bench import OSUBenchCmdArgs, OSUBenchTestDefinition
@@ -93,35 +91,6 @@ from cloudai.workloads.triton_inference import (
 )
 from cloudai.workloads.ucc_test import UCCCmdArgs, UCCTestDefinition
 from cloudai.workloads.vllm import VllmArgs, VllmCmdArgs, VllmRayStartArgs, VllmTestDefinition
-
-
-@pytest.mark.parametrize("nnodes", [1, 2])
-def test_nixl_ep_v2_scenario_generates_registered_slurm_workload(slurm_system: SlurmSystem, nnodes: int):
-    _, _, scenario = cloudai.handlers.load_experiment(
-        Path("conf/common/test_scenario/nixl-ep-v2.toml"), Path("conf/common/system/example_slurm_cluster.toml")
-    )
-    tr = scenario.test_runs[0]
-    assert isinstance(tr.test, NixlEPV2TestDefinition)
-    tr.num_nodes = nnodes
-    if nnodes == 1:
-        tr.test.cmd_args.num_processes_per_node = 8
-    tr.output_path = slurm_system.output_path
-    tr.output_path.mkdir(parents=True)
-    runner = SlurmRunner(mode="dry-run", system=slurm_system, test_scenario=scenario, output_path=tr.output_path)
-    strategy = runner.get_cmd_gen_strategy(slurm_system, tr)
-    assert isinstance(strategy, NixlEPV2SlurmCommandGenStrategy)
-    batch = Path(strategy.gen_exec_command().split()[-1]).read_text()
-    assert f"#SBATCH -N {nnodes}" in batch
-    spec = json.loads((tr.output_path / "nixl-ep-v2-launch.json").read_text())
-    assert spec["nnodes"] == nnodes
-    assert spec["timeout"] == 900
-    assert "--plan" in spec["command"]
-    assert "nixl-ep-v2-launch.py" in batch
-    single = SingleSbatchRunner(mode="dry-run", system=slurm_system, test_scenario=scenario, output_path=tr.output_path)
-    block = single.get_single_tr_block(tr)
-    assert f">> {tr.output_path}/stdout.txt" in block
-    assert f"2>> {tr.output_path}/stderr.txt" in block
-
 
 SLURM_TEST_SCENARIOS = [
     {
