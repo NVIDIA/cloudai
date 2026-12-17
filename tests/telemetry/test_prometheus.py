@@ -23,7 +23,6 @@ from unittest.mock import Mock, patch
 
 import pytest
 import requests
-import toml
 from pydantic import ValidationError
 
 from cloudai.core import Registry, TelemetrySample
@@ -48,10 +47,6 @@ def config(**kwargs: Any) -> PrometheusTelemetryConfig:
         **kwargs,
     }
     return PrometheusTelemetryConfig.model_validate(values)
-
-
-def raw_lines(source: PrometheusTelemetrySource, counter: str) -> list[str]:
-    return gzip.decompress((source.output_dir / f"{counter}.jsonl.gz").read_bytes()).decode().splitlines()
 
 
 class Store:
@@ -93,10 +88,14 @@ def test_is_not_a_live_source(tmp_path: Path) -> None:
     [
         {"counters": ["rate(tx[1s])"]},
         {"counters": ["tx/s"]},
+        {"counters": ["tx", "tx"]},
         {"queries": {"other": "rate(tx[1s])"}},
         {"queries": {"tx": {"expr": "rate(tx[1s])"}}},
         {"settle_s": -1},
-        {"max_samples_per_query": 0},
+        {"timeout_s": 0},
+        {"url": ""},
+        {"compress": False},
+        {"max_samples_per_query": 100},
         {"node_label": 'h"} or vector(1) #'},
         {"queries": {"tx": {"query": "sum(tx)", "node_label": "a-b"}}},
         {"url": "prom:9090"},
@@ -107,71 +106,54 @@ def test_invalid_config(values: dict[str, Any]) -> None:
         config(**values)
 
 
-def test_counter_without_query_is_a_metric_name() -> None:
-    cfg = config(
-        counters=["tx", "job:tx:rate5m", "tx_bps", "nvlink_tx"],
-        queries={"tx_bps": "rate(tx[1s]) * 8", "nvlink_tx": {"query": "sum by (source) (nvl)", "node_label": "source"}},
-    )
-
-    assert cfg.query_of("tx") == ("tx", "host")
-    assert cfg.query_of("job:tx:rate5m") == ("job:tx:rate5m", "host")
-    assert cfg.query_of("tx_bps") == ("rate(tx[1s]) * 8", "host")
-    assert cfg.query_of("nvlink_tx") == ("sum by (source) (nvl)", "source")
+def test_can_disable_prometheus_without_connection_settings() -> None:
+    assert not PrometheusTelemetryConfig(enable=False).enable
 
 
 @pytest.mark.parametrize(
-    "counter,nodes,query",
+    "counter,query,label",
     [
-        ("tx", ["node01", "node02"], 'tx{host=~"node01|node02"}'),
-        ("tx", ["n1.cluster"], 'tx{host=~"n1[.]cluster"}'),
-        ("tx_bps", ["node01", "node02"], 'rate(tx{host=~"node01|node02"}[1s]) * 8'),
-        ("nvlink_tx", ["node01"], "sum by (source) (nvl)"),  # no placeholder: the store returns all nodes
+        ("tx", 'tx{host=~"n1[.]cluster|n2"}', "host"),
+        ("job:tx:rate5m", 'job:tx:rate5m{host=~"n1[.]cluster|n2"}', "host"),
+        ("tx_bps", 'rate(tx{host=~"n1[.]cluster|n2"}[1s]) * 8', "host"),
+        ("nvlink_tx", "sum by (source) (nvl)", "source"),
     ],
 )
-def test_query_asks_for_the_nodes_of_the_job(counter: str, nodes: list[str], query: str) -> None:
+def test_query_for_counter(counter: str, query: str, label: str) -> None:
     cfg = config(
-        counters=["tx", "tx_bps", "nvlink_tx"],
+        counters=["tx", "job:tx:rate5m", "tx_bps", "nvlink_tx"],
         queries={
             "tx_bps": 'rate(tx{host=~"$nodes"}[1s]) * 8',
             "nvlink_tx": {"query": "sum by (source) (nvl)", "node_label": "source"},
         },
     )
+    assert cfg.query_for(counter, "n1[.]cluster|n2") == (query, label)
 
-    assert cfg.query_for_nodes(counter, nodes) == query
 
-
-def test_collect_saves_responses_as_returned(tmp_path: Path) -> None:
-    source = PrometheusTelemetrySource("prom", config(queries={"tx": "rate(tx[1s])"}), tmp_path)
+def test_collect_requests_one_window_and_keeps_only_job_nodes(tmp_path: Path) -> None:
+    source = PrometheusTelemetrySource("prom", config(interval_ms=500), tmp_path)
     store = Store()
 
-    collect(source, store)
+    with patch("cloudai.telemetry.prometheus.requests.post", side_effect=store.post):
+        source.collect_after_job(["n1.cluster", "node02"], START, END)
 
     assert store.requests == [
-        {"query": "rate(tx[1s])", "start": f"{START.timestamp():.3f}", "end": f"{END.timestamp():.3f}", "step": "1.000"}
+        {
+            "query": 'tx{host=~"n1[.]cluster|node02"}',
+            "start": f"{START.timestamp():.3f}",
+            "end": f"{END.timestamp():.3f}",
+            "step": "0.500",
+        }
     ]
-    lines = raw_lines(source, "tx")
-    assert len(lines) == 1
-    assert len(json.loads(lines[0])["data"]["result"]) == len(SERIES)  # nodes outside the job are kept in the raw file
-    collection = toml.load(source.output_dir / "collection.toml")
-    assert (collection["start"], collection["end"], collection["nodes"]) == (START, END, NODES)
+    with gzip.open(source.output_dir / "tx.json.gz", "rt") as file:
+        data = json.load(file)
+    assert {s["metric"]["host"] for s in data["series"]} == {"node02"}
+    assert len(source.samples("tx")) == 21 * 2
     assert not (source.output_dir / "errors.txt").exists()
 
 
-def test_collect_splits_long_windows(tmp_path: Path) -> None:
-    source = PrometheusTelemetrySource("prom", config(interval_ms=500, max_samples_per_query=8), tmp_path)
-    store = Store()
-
-    collect(source, store)
-
-    # 21 steps of 0.5 s, at most 8 per request, and no step asked for twice
-    spans = [(float(r["start"]) - START.timestamp(), float(r["end"]) - START.timestamp()) for r in store.requests]
-    assert spans == [(0.0, 3.5), (4.0, 7.5), (8.0, 10.0)]
-    assert {r["step"] for r in store.requests} == {"0.500"}
-    assert len(raw_lines(source, "tx")) == 3
-    assert len(source.samples("tx")) == 21 * 4
-
-
-def test_collect_waits_for_the_store_to_settle(tmp_path: Path) -> None:
+@pytest.mark.parametrize("elapsed,wait", [(4, 6), (-3600, 10), (12, 0)])
+def test_collect_waits_for_the_store_to_settle(tmp_path: Path, elapsed: int, wait: int) -> None:
     source = PrometheusTelemetrySource("prom", config(settle_s=10), tmp_path)
 
     with (
@@ -179,10 +161,13 @@ def test_collect_waits_for_the_store_to_settle(tmp_path: Path) -> None:
         patch("cloudai.telemetry.prometheus.time.sleep") as sleep,
         patch("cloudai.telemetry.prometheus.datetime") as now,
     ):
-        now.now.return_value = END + timedelta(seconds=4)
+        now.now.return_value = END + timedelta(seconds=elapsed)
         source.collect_after_job(NODES, START, END)
 
-    sleep.assert_called_once_with(6.0)
+    if wait:
+        sleep.assert_called_once_with(wait)
+    else:
+        sleep.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -218,14 +203,14 @@ def test_failed_query_leaves_no_counter_file(tmp_path: Path, response: Any, erro
     with patch("cloudai.telemetry.prometheus.requests.post", side_effect=post), pytest.raises(RuntimeError):
         source.collect_after_job(NODES, START, END)
 
-    assert not (source.output_dir / "tx.jsonl.gz").exists()
-    assert (source.output_dir / "rx.jsonl.gz").is_file()  # the other counters are still collected
+    assert not (source.output_dir / "tx.json.gz").exists()
+    assert (source.output_dir / "rx.json.gz").is_file()  # the other counters are still collected
     assert (source.output_dir / "errors.txt").read_text() == f"{error}\n"
     assert source.samples("tx") == []
 
 
 @pytest.mark.parametrize(
-    "nodes,error", [([], "the nodes of the job are not known"), (['n1"} or up{'], "is not a node")]
+    "nodes,error", [([], "the nodes of the job are not known"), (['n1"} or up{'], "invalid job node name")]
 )
 def test_nothing_is_queried_without_the_nodes_of_the_job(tmp_path: Path, nodes: list[str], error: str) -> None:
     source = PrometheusTelemetrySource("prom", config(settle_s=3600), tmp_path)
@@ -249,13 +234,12 @@ def test_nothing_is_queried_without_the_nodes_of_the_job(tmp_path: Path, nodes: 
         ([], "tx: the store returned no series"),
         (
             [{"host": "node01.cluster"}, {"host": "node02.cluster"}],
-            "tx: no returned series has a node of the job in 'host' (values seen: node01.cluster, node02.cluster)",
+            "tx: no job nodes in 'host' (values seen: node01.cluster, node02.cluster)",
         ),
-        ([{"port": "p0"}], "tx: no returned series has a node of the job in 'host' (values seen: (no such label))"),
+        ([{"port": "p0"}], "tx: no job nodes in 'host' (values seen: (no such label))"),
         (
             [{"host": f"other{i}"} for i in range(7)],
-            "tx: no returned series has a node of the job in 'host' "
-            "(values seen: other0, other1, other2, other3, other4, ...)",
+            "tx: no job nodes in 'host' (values seen: other0, other1, other2, other3, other4)",
         ),
     ],
 )
@@ -266,7 +250,7 @@ def test_query_without_series_of_the_job_is_an_error(tmp_path: Path, series: lis
         collect(source, Store(series=series))
 
     assert (source.output_dir / "errors.txt").read_text() == f"{error}\n"
-    assert not (source.output_dir / "tx.jsonl.gz").exists()
+    assert not (source.output_dir / "tx.json.gz").exists()
 
 
 def test_queries_of_a_job_share_one_time_limit(tmp_path: Path) -> None:
@@ -299,24 +283,18 @@ def test_errors_of_an_earlier_collection_are_removed(tmp_path: Path) -> None:
     assert not (source.output_dir / "errors.txt").exists()
 
 
-def test_responses_are_kept_as_plain_text_without_compress(tmp_path: Path) -> None:
-    source = PrometheusTelemetrySource("prom", config(compress=False), tmp_path)
-
-    collect(source, Store())
-
-    assert sorted(path.name for path in source.output_dir.glob("tx.*")) == ["tx.jsonl"]
-    assert json.loads((source.output_dir / "tx.jsonl").read_text())["status"] == "success"
-    assert len(source.samples("tx")) == 11 * 4
+def test_reread_uses_the_original_node_label_and_interval(tmp_path: Path) -> None:
+    collect(PrometheusTelemetrySource("prom", config(), tmp_path), Store())
+    changed = config(node_label="source", interval_ms=100)
+    assert len(PrometheusTelemetrySource("prom", changed, tmp_path).samples("tx")) == 11 * 4
 
 
-def test_samples_are_read_from_the_file_that_was_collected(tmp_path: Path) -> None:
-    collect(PrometheusTelemetrySource("prom", config(compress=False), tmp_path), Store())
-
-    # The setting may differ when the results are read again, and a rerun replaces the earlier file.
+def test_failed_retry_removes_old_samples(tmp_path: Path) -> None:
     source = PrometheusTelemetrySource("prom", config(), tmp_path)
-    assert len(source.samples("tx")) == 11 * 4
     collect(source, Store())
-    assert sorted(path.name for path in source.output_dir.glob("tx.*")) == ["tx.jsonl.gz"]
+    with pytest.raises(RuntimeError):
+        source.collect_after_job([], START, END)
+    assert source.samples("tx") == []
 
 
 def test_samples_are_of_job_nodes_in_cluster_time(tmp_path: Path) -> None:
@@ -326,8 +304,10 @@ def test_samples_are_of_job_nodes_in_cluster_time(tmp_path: Path) -> None:
     samples = source.samples("tx")
 
     assert len(samples) == 11 * 4
-    assert {(s.node, s.device) for s in samples} == {(node, f"port={port}") for node in NODES for port in ("p0", "p1")}
-    assert samples[0] == TelemetrySample(datetime(2026, 12, 8, 20, 0, 0), "node01", "port=p0", 100.0)
+    assert {(s.node, s.device) for s in samples} == {
+        (node, f"__name__=tx&port={port}") for node in NODES for port in ("p0", "p1")
+    }
+    assert samples[0] == TelemetrySample(datetime(2026, 12, 8, 20, 0, 0), "node01", "__name__=tx&port=p0", 100.0)
     assert samples[10].timestamp == datetime(2026, 12, 8, 20, 0, 10)
 
 
@@ -343,16 +323,50 @@ def test_samples_without_collection(tmp_path: Path) -> None:
     assert PrometheusTelemetrySource("prom", config(), tmp_path).samples("tx") == []
 
 
-def test_series_may_lack_one_point_of_a_short_window(tmp_path: Path) -> None:
+def test_sparse_series_still_return_the_observed_samples(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     source = PrometheusTelemetrySource("prom", config(), tmp_path)
-    collect(source, Store(drop_every=11))  # the first of 11 steps is missing, as stores do at the start of a window
+    collect(source, Store(series=[{"host": "node01"}], drop_every=3))
 
-    assert len(source.samples("tx")) == 10 * 4
+    assert "tx: no series for node02" in caplog.text
+    assert len(source.samples("tx")) == 7
 
 
-def test_series_with_missing_points_is_an_error(tmp_path: Path) -> None:
+def test_device_identity_includes_metric_name_and_escapes_labels(tmp_path: Path) -> None:
+    source = PrometheusTelemetrySource("prom", config(queries={"tx": "tx or rx"}), tmp_path)
+    series = [
+        {"host": "node01", "__name__": "tx", "a": "1", "b": "2"},
+        {"host": "node01", "__name__": "rx", "a": "1", "b": "2"},
+        {"host": "node01", "__name__": "tx", "a": "1,b=2"},
+        {"host": "node01", "__name__": "tx", "a": "1&b=2"},
+    ]
+    collect(source, Store(series=series))
+
+    assert len({s.device for s in source.samples("tx")}) == 4
+
+
+def test_nonfinite_samples_are_skipped(tmp_path: Path) -> None:
     source = PrometheusTelemetrySource("prom", config(), tmp_path)
-    collect(source, Store(drop_every=3))
+    points = [[START.timestamp() + i, value] for i, value in enumerate(["NaN", "+Inf", "-Inf", "42"])]
+    matrix = {"resultType": "matrix", "result": [{"metric": {"host": "node01"}, "values": points}]}
+    with patch("cloudai.telemetry.prometheus.requests.post") as post:
+        post.return_value.json.return_value = {"status": "success", "data": matrix}
+        source.collect_after_job(NODES, START, END)
 
-    with pytest.raises(ValueError, match="has 7 of 11 points"):
-        source.samples("tx")
+    assert [s.value for s in source.samples("tx")] == [42]
+
+
+@pytest.mark.parametrize(
+    "points,error",
+    [
+        ({"histograms": [[0, {}]]}, "histograms"),
+        ({"values": [[START.timestamp(), "1"], [START.timestamp(), "2"]]}, "increasing timestamps"),
+        ({"values": [[END.timestamp() + 1, "3"]]}, "requested window"),
+    ],
+)
+def test_invalid_series_fail_during_collection(tmp_path: Path, points: dict[str, Any], error: str) -> None:
+    source = PrometheusTelemetrySource("prom", config(), tmp_path)
+    matrix = {"resultType": "matrix", "result": [{"metric": {"host": "node01"}, **points}]}
+    with patch("cloudai.telemetry.prometheus.requests.post") as post, pytest.raises(RuntimeError, match=error):
+        post.return_value.json.return_value = {"status": "success", "data": matrix}
+        source.collect_after_job(NODES, START, END)
+    assert source.samples("tx") == []
