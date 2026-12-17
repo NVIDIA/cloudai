@@ -6,9 +6,8 @@ has ended (`prometheus`).
 
 <Note>
 
-Telemetry is collected on Slurm, for workloads that CloudAI submits as one job per case. With
-`--single-sbatch`, and for workloads that submit their own Slurm jobs, nothing is collected and CloudAI logs
-a warning for each case that has an enabled source.
+Use Slurm with one job per case. CloudAI skips telemetry in `--single-sbatch` mode and for workloads
+that submit their own jobs without a CloudAI workload window.
 
 </Note>
 
@@ -32,8 +31,8 @@ See [Find the raw samples](#find-the-raw-samples).
   For `nvidia_smi` they are `nvidia-smi --query-gpu` field names. Run `nvidia-smi --help-query-gpu` on a compute node
   to list them. CloudAI passes the names through unchanged.
 - `interval_ms` is the sampling interval and defaults to `1000`.
-- The table name identifies the source and names its directory in the results. To use another name, or to
-  collect two sets of counters, set `type`:
+- The table name identifies the source and names its results directory. `window.toml` is reserved for
+  the workload times. To use an alias or collect two sets of counters, specify `type`.
 
 ```toml
 [telemetry.gpu_power]
@@ -44,15 +43,14 @@ counters = ["power.draw"]
 ```
 
 A `[telemetry.<name>]` table in a test scenario replaces the system's table of the same name for that scenario.
-To switch a system's source off for one scenario, set only `enable = false`:
+To disable a source whose table name matches its type, set `enable = false` in the scenario.
 
 ```toml
 [telemetry.nvidia_smi]
 enable = false
 ```
 
-The scenario's table does not inherit `type` from the system's table. For a table that is not named after its
-source, repeat `type`:
+For an alias such as `gpu_power`, repeat `type` in the scenario, even when disabling the source.
 
 ```toml
 [telemetry.gpu_power]
@@ -81,7 +79,8 @@ flowchart LR
 2. The job script records when the workload command starts and ends in `window.toml`.
 3. A live source (`nvidia_smi`) samples on every job node from before the workload until the job ends.
 4. A post-mortem source (`prometheus`) is queried when the job has completed, for the recorded window
-   and the job's nodes.
+   and the job's nodes. CloudAI skips the query if the window is missing or invalid. The full allocation
+   can include setup and teardown outside the workload.
 5. Each source keeps its raw output in its own directory under `telemetry/` in the case directory.
 
 To collect from a source that is not built in, see [Add a telemetry source](/extend/telemetry-source).
@@ -90,73 +89,73 @@ To collect from a source that is not built in, see [Add a telemetry source](/ext
 
 ## Query a Prometheus store after the job
 
-The `prometheus` source reads counters from any server that implements the Prometheus HTTP API. When a job
-ends, CloudAI sends one `query_range` request per counter for the workload window, at a step of `interval_ms`.
-The server must be reachable from the machine that runs CloudAI.
+Point `url` at a Prometheus-compatible server reachable from the CloudAI runner. Set `node_label`
+(default `host`) to a label whose values match Slurm node names exactly. A value like `node01:9100`
+will not match `node01`.
 
 ```toml
 [telemetry.cluster_prom]
 type = "prometheus"
 enable = true
-url = "http://<prometheus-host>:9090"
-node_label = "Hostname"
+url = "http://prometheus.example.org:9090"
+node_label = "host"
 interval_ms = 1000
-counters = ["DCGM_FI_DEV_POWER_USAGE", "tx_bps"]
+counters = ["node_network_transmit_bytes_total", "tx_bps"]
 
 [telemetry.cluster_prom.queries]
-tx_bps = "rate(node_network_transmit_bytes_total[1m]) * 8"
+tx_bps = 'sum by (host) (rate(node_network_transmit_bytes_total{host=~"$nodes"}[1m])) * 8'
 ```
 
-- A counter is queried as a metric of that name unless `queries` gives a PromQL expression for it.
-- CloudAI asks the store for the nodes of the job only. For a metric name it adds the matcher itself. In a
-  PromQL expression, write `$nodes` where the node names belong; CloudAI replaces it with a regular expression
-  that matches them:
+This collects the byte counter for each interface and the combined transmit rate in bits per second
+for each node. Look for `node_network_transmit_bytes_total.json.gz` and `tx_bps.json.gz` in
+`telemetry/cluster_prom/` under the case directory.
 
-  ```toml
-  [telemetry.cluster_prom.queries]
-  tx_bps = 'rate(node_network_transmit_bytes_total{Hostname=~"$nodes"}[1m]) * 8'
-  ```
+- For a metric name, CloudAI adds the node matcher. In a PromQL expression, use `$nodes` inside
+  a regex matcher. Without it, the server may send data for the entire cluster.
+- Keep the node label when aggregating. CloudAI saves only series for allocated nodes. The reader combines
+  the remaining labels, including the metric name when present, into a URL-encoded device identifier.
+- If another metric uses a different node label, add its name to `counters` and override the label
+  for that query. For example, add `gpu_power` to collect power from a GPU exporter.
 
-  An expression without `$nodes` returns the series of all nodes the store knows. CloudAI holds a response in
-  memory before it drops the other nodes, so use `$nodes` when the store is large or the interval is short.
-- Every series that a query returns is kept point by point. For a counter with many devices per node at an
-  interval of a few milliseconds, combine the devices in the expression and keep the node label:
+```toml
+[telemetry.cluster_prom.queries.gpu_power]
+query = 'DCGM_FI_DEV_POWER_USAGE{Hostname=~"$nodes"}'
+node_label = "Hostname"
+```
 
-  ```toml
-  [telemetry.cluster_prom.queries]
-  gpu_tx = 'sum by (Hostname) (gpu_tx_bytes{Hostname=~"$nodes"})'
-  ```
-- `node_label` is the label that holds the node name. CloudAI keeps the series whose node label equals the name
-  of a node of the job and ignores the rest, so an expression must not aggregate the node label away. A query
-  can name its own label:
+### Choose the query interval and timeouts
 
-  ```toml
-  [telemetry.cluster_prom.queries.gpu_tx]
-  query = "sum by (source) (gpu_tx_bytes)"
-  node_label = "source"
-  ```
+Each counter uses **one range request**. Splitting the time range can change values at request
+boundaries. The full response must fit in the runner's memory and within the server's query limits.
 
-- The labels that remain identify the device, for example a GPU or a port.
-
-Tune the collection with these options:
-
-| Option | Default | Meaning |
+| Option | Default | How to choose |
 | --- | --- | --- |
-| `interval_ms` | `1000` | Step of the range query. Below the scrape interval of the store, the store only repeats the last scraped value. |
-| `settle_s` | `0` | Seconds after the workload until the store holds all of its samples. CloudAI waits for the remainder before it queries. Set it to at least the scrape interval plus any remote-write delay; otherwise the end of the window holds repeats of the last ingested value. |
-| `timeout_s` | `60` | Seconds that all queries of one job may take together. Counters not fetched in that time are recorded as failed. CloudAI does not track other jobs while it waits and queries. |
-| `max_samples_per_query` | `10000` | Most points per series in one request. Longer windows are split into several requests. Lower it when an interval of a few milliseconds makes responses large. |
-| `compress` | `true` | Keep the responses gzip-compressed. `false` writes plain `<counter>.jsonl` files. |
+| `interval_ms` | `1000` | Increase the step for long jobs. An hour at a one-second step requests 3,601 points per series, including both ends. A step shorter than the scrape interval can repeat values. |
+| `settle_s` | `0` | Allow at least one scrape interval plus ingestion delay to avoid stale values at the end. CloudAI waits only for the remaining time after the workload ends. |
+| `timeout_s` | `60` | Each source shares this budget across its counters after settling. Each request uses the time left as its connection and read timeout. CloudAI skips later requests once the budget runs out. |
 
-A failed query is recorded in `errors.txt` in the source's directory and never fails the job. That includes a
-query that returns no series for the nodes of the job, for example because the label holds fully qualified
-names or the expression aggregates the node label away; the error lists the label values that were returned.
+The runner waits for collection before polling other jobs. A response that keeps sending data can
+last longer than `timeout_s`. To reduce the response size, select fewer devices or aggregate by node
+in PromQL as in `tx_bps`.
+
+### Check the samples
+
+- A failed query leaves an entry in `errors.txt`. Other counters can still succeed and the workload
+  keeps its exit status. Check the node label first if no series match. For native histograms, query
+  a floating-point result such as a quantile.
+- When some job nodes have no matching series, CloudAI logs a warning and saves the others.
+  `samples(counter)` returns finite values at the timestamps returned by the store. It leaves gaps
+  in place. Before computing a summary, check the expected nodes, devices and time coverage.
+- Each gzip file contains one JSON object with the workload `start` and its UTC offset, the effective
+  `node_label` and the matching Prometheus `series` with their `metric` labels and `values` pairs.
+  The reader uses the saved label and offset even if you change the configuration.
 
 <Anchor id="find-the-raw-samples" />
 
 ## Find the raw samples
 
-Each case directory gets a `telemetry` directory:
+The job script replaces the `telemetry` directory when it reuses a case directory. Copy any samples
+you want to keep before repeating the case in the same location.
 
 ```text
 <case directory>/telemetry/
@@ -172,8 +171,7 @@ A `prometheus` source named `cluster_prom` adds:
 ```text
 <case directory>/telemetry/
   cluster_prom/
-    <counter>.jsonl.gz        # query_range responses, one per line, gzip-compressed
-    collection.toml           # the window and nodes that were queried
+    <counter>.json.gz         # job series, node label and start time with the cluster UTC offset
     errors.txt                # only if a query failed
 ```
 
@@ -185,10 +183,9 @@ timestamp, index, uuid, power.draw [W], utilization.gpu [%], memory.used [MiB]
 2026/12/08 19:46:17.427, 1, GPU-00000000-0000-0000-0000-000000000001, 194.82 W, 97 %, 1024 MiB
 ```
 
-- `window.toml` records when the workload command started and ended, and the number of nodes it ran on.
-  A `prometheus` source queries exactly that window.
-- Pre-test and post-test hooks run outside the window. The samplers run from before the pre-test hook until
-  after the post-test hook, so the CSV files cover the hooks too.
+- `window.toml` records the start, end and node count for the workload block. The standard Slurm
+  script excludes pre-test and post-test hooks. A workload that builds its own block can include
+  setup or teardown. Live samplers cover the hooks as well.
 - The samplers are stopped when the job script ends. Slurm accounting shows their steps as cancelled and
   `srun.err` records the cancellation. The job's exit code is the workload's.
 

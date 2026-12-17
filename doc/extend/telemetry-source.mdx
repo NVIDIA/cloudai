@@ -20,6 +20,7 @@ This source samples a CPU temperature from sysfs on every node:
 
 ```python
 from datetime import datetime
+from typing import cast
 
 from cloudai.core import TelemetryConfig, TelemetrySample, TelemetrySource
 
@@ -30,7 +31,7 @@ class CpuTempConfig(TelemetryConfig):
 
 class CpuTempSource(TelemetrySource):
     def node_command(self) -> str:
-        config: CpuTempConfig = self.config
+        config = cast(CpuTempConfig, self.config)
         path = f"/sys/class/thermal/thermal_zone{config.zone}/temp"
         loop = f'while :; do echo "$(date +%FT%T.%3N),$(cat {path})"; sleep {config.interval_ms / 1000}; done'
         return f"bash -c '{loop}'"
@@ -49,7 +50,8 @@ class CpuTempSource(TelemetrySource):
   every node of the job and writes each node's output to `self.output_dir / "node-<hostname>.csv"`.
 - `samples(counter)` returns one `TelemetrySample` per value: its time in the cluster's local time without a
   time zone, the node, a device name such as a GPU index (empty if the node has one device), and the value.
-  Return an empty list when there is no output. Raise `ValueError` when the output is known to be incomplete.
+  Return an empty list when there is no output. Preserve sample times so callers can check coverage.
+  A source can raise `ValueError` for unusable output.
 - `TelemetryConfig` provides `enable`, `interval_ms` and `counters`. Subclass it for the source's own fields
   and validate counter names there.
 
@@ -57,21 +59,24 @@ class CpuTempSource(TelemetrySource):
 
 ## Implement a post-mortem source
 
-Leave `node_command()` as it is and override `collect_after_job`:
+Add this method alongside `samples()` in your source. Leave `node_command()` at its default.
+Here, `query_store` stands for your client and returns JSON text for all requested counters.
 
 ```python
-class StoreSource(TelemetrySource):
-    def collect_after_job(self, nodes: list[str], start: datetime, end: datetime) -> None:
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        for counter in self.config.counters:
-            response = query_store(counter, nodes, start, end)  # your client
-            (self.output_dir / f"{counter}.json").write_text(response)
+def collect_after_job(self, nodes: list[str], start: datetime, end: datetime) -> None:
+    if not nodes:
+        raise ValueError("No job nodes recorded")
+    response = query_store(self.config.counters, nodes, start, end)
+    self.output_dir.mkdir(parents=True, exist_ok=True)
+    (self.output_dir / "samples.json").write_text(response)
 ```
 
-- `start` and `end` are the workload window with a time zone. `nodes` are the names Slurm reports for the job.
-- Keep the store's response as it is returned, so the raw data can be read again later.
-- An exception is logged as a warning and does not fail the job. CloudAI waits for this method before it
-  handles other jobs, so bound the time it can take.
+- CloudAI calls the hook only with a recorded workload window. Both times include their UTC offsets.
+  `nodes` lists the names Slurm reports. Skip cluster-wide queries when that list is empty.
+- Save the job's samples and enough information to read them later. For example, the Prometheus
+  source saves the label that identifies the node and the start time with its UTC offset.
+- Set timeouts on store requests. The runner waits for the hook before polling other jobs.
+  If the hook raises, CloudAI logs a warning and continues with the next source.
 
 <Anchor id="register-the-source" />
 
