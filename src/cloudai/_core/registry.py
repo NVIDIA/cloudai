@@ -16,8 +16,9 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import warnings
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, List, Set, Tuple, Type, cast
+from typing import TYPE_CHECKING, Callable, ClassVar, List, Set, Tuple, Type, cast
 
 if TYPE_CHECKING:
     from ..configurator.base_agent import BaseAgent
@@ -54,12 +55,12 @@ class Registry(metaclass=Singleton):
     systems_map: ClassVar[dict[str, Type[System]]] = {}
     test_definitions_map: ClassVar[dict[str, Type[TestDefinition]]] = {}
     agents_map: ClassVar[dict[str, Type[BaseAgent]]] = {}
-    agent_entrypoints_map: ClassVar[dict[str, Any]] = {}
+    agent_entrypoints_map: ClassVar[dict[str, importlib.metadata.EntryPoint]] = {}
     reports_map: ClassVar[dict[Type[TestDefinition], Set[Type[ReportGenerationStrategy]]]] = {}
     scenario_reports: ClassVar[dict[str, type[Reporter]]] = {}
     report_configs: ClassVar[dict[str, ReportConfig]] = {}
     reward_functions_map: ClassVar[dict[str, RewardFunction]] = {}
-    reward_function_entrypoints_map: ClassVar[dict[str, Any]] = {}
+    reward_function_entrypoints_map: ClassVar[dict[str, importlib.metadata.EntryPoint]] = {}
     command_gen_strategies_map: ClassVar[dict[tuple[Type[System], Type[TestDefinition]], Type[CommandGenStrategy]]] = {}
     json_gen_strategies_map: ClassVar[dict[tuple[Type[System], Type[TestDefinition]], Type[JsonGenStrategy]]] = {}
     grading_strategies_map: ClassVar[dict[Tuple[Type[System], Type[TestDefinition]], Type[GradingStrategy]]] = {}
@@ -182,13 +183,13 @@ class Registry(metaclass=Singleton):
         """
         self.test_definitions_map[name] = value
 
-    def add_agent(self, name: str, value: Type[BaseAgent]) -> None:
+    def add_agent(self, name: str, value: Type[BaseAgent] | importlib.metadata.EntryPoint) -> None:
         """
         Add a new agent implementation mapping.
 
         Args:
             name (str): The name of the agent.
-            value (Type[BaseAgent]): The agent implementation.
+            value: The agent implementation or an entry point loaded on first use.
 
         Raises:
             ValueError: If the agent implementation already exists.
@@ -197,31 +198,14 @@ class Registry(metaclass=Singleton):
             raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
         self.update_agent(name, value)
 
-    def update_agent(self, name: str, value: Type[BaseAgent]) -> None:
-        """
-        Create or replace agent implementation mapping.
-
-        Args:
-            name (str): The name of the agent.
-            value (Type[BaseAgent]): The agent implementation.
-        """
-        self.agents_map[name] = value
-        self.agent_entrypoints_map.pop(name, None)
-
-    def add_entrypoint_agent(self, name: str, value: Any) -> None:
-        """
-        Add a lazily loaded entry point agent mapping.
-
-        Args:
-            name (str): The name of the agent.
-            value (Any): The importlib.metadata entry point for the agent.
-
-        Raises:
-            ValueError: If the agent implementation already exists.
-        """
-        if self.has_agent(name):
-            raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
-        self.agent_entrypoints_map[name] = value
+    def update_agent(self, name: str, value: Type[BaseAgent] | importlib.metadata.EntryPoint) -> None:
+        """Create or replace an agent, loading entry points only on first use."""
+        if isinstance(value, importlib.metadata.EntryPoint):
+            self.agent_entrypoints_map[name] = value
+            self.agents_map.pop(name, None)
+        else:
+            self.agents_map[name] = value
+            self.agent_entrypoints_map.pop(name, None)
 
     def has_agent(self, name: str) -> bool:
         """Return whether an agent is registered or available as a lazy entry point."""
@@ -239,14 +223,15 @@ class Registry(metaclass=Singleton):
         if name not in self.agent_entrypoints_map:
             raise KeyError(f"Agent '{name}' not found. Available agents: {self.agent_names()}")
 
-        ep = self.agent_entrypoints_map[name]
-        cls = ep.load()
+        loader = self.agent_entrypoints_map[name]
+        cls = loader.load()
 
         from cloudai.configurator.base_agent import BaseAgent
 
         if not issubclass(cls, BaseAgent):
             warnings.warn(
-                f"Skipping entrypoint: {name} -> {ep.value} class={cls} (not a subclass of BaseAgent)", stacklevel=2
+                f"Skipping entrypoint: {name} -> {loader.value} class={cls} (not a subclass of BaseAgent)",
+                stacklevel=2,
             )
             raise TypeError(f"Entry point agent '{name}' resolved to {cls}, which is not a subclass of BaseAgent.")
 
@@ -284,19 +269,19 @@ class Registry(metaclass=Singleton):
 
         return sorted(self.scenario_reports.items(), key=lambda kv: report_order(kv[0]))
 
-    def add_reward_function(self, name: str, value: RewardFunction) -> None:
+    def add_reward_function(self, name: str, value: RewardFunction | importlib.metadata.EntryPoint) -> None:
         if self.has_reward_function(name):
             raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
         self.update_reward_function(name, value)
 
-    def update_reward_function(self, name: str, value: RewardFunction) -> None:
-        self.reward_functions_map[name] = value
-        self.reward_function_entrypoints_map.pop(name, None)
-
-    def add_entrypoint_reward_function(self, name: str, value: Any) -> None:
-        if self.has_reward_function(name):
-            raise ValueError(f"Duplicating implementation for '{name}', use 'update()' for replacement.")
-        self.reward_function_entrypoints_map[name] = value
+    def update_reward_function(self, name: str, value: RewardFunction | importlib.metadata.EntryPoint) -> None:
+        """Create or replace a reward function, loading entry points only on first use."""
+        if isinstance(value, importlib.metadata.EntryPoint):
+            self.reward_function_entrypoints_map[name] = value
+            self.reward_functions_map.pop(name, None)
+        else:
+            self.reward_functions_map[name] = value
+            self.reward_function_entrypoints_map.pop(name, None)
 
     def has_reward_function(self, name: str) -> bool:
         return name in self.reward_functions_map or name in self.reward_function_entrypoints_map
@@ -311,12 +296,13 @@ class Registry(metaclass=Singleton):
         if name not in self.reward_function_entrypoints_map:
             raise KeyError(f"Reward function '{name}' not found. Available functions: {self.reward_function_names()}")
 
-        ep = self.reward_function_entrypoints_map[name]
-        reward_function = cast(RewardFunction, ep.load())
+        loader = self.reward_function_entrypoints_map[name]
+        reward_function = cast(RewardFunction, loader.load())
 
         if not callable(reward_function):
             warnings.warn(
-                f"Skipping entrypoint: {name} -> {ep.value} object={reward_function} (not callable)", stacklevel=2
+                f"Skipping entrypoint: {name} -> {loader.value} object={reward_function} (not callable)",
+                stacklevel=2,
             )
             raise TypeError(
                 f"Entry point reward function '{name}' resolved to {reward_function}, which is not callable."

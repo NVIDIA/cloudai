@@ -10,7 +10,7 @@ Choose the reporter level that owns the data you need:
 | Combine results into a scenario artifact | `Reporter` | `add_scenario_report` |
 
 Import public interfaces through `cloudai.core`. For CLI use, add your imports and registration calls inside
-`register_all()` in `src/cloudai/registration.py`. For Python API use, register in the same process before
+`_register_builtins()` in `src/cloudai/registration.py`. For Python API use, register in the same process before
 parsing or running the scenario.
 
 <Anchor id="reporting-registration-1" />
@@ -83,7 +83,7 @@ class CustomReport(Reporter):
         )
 ```
 
-Import `CustomReport` into `register_all()` and add the registration there:
+Import `CustomReport` into `_register_builtins()` and add the registration there:
 
 ```python
 from cloudai.core import Registry

@@ -15,15 +15,18 @@
 # limitations under the License.
 
 import copy
+import importlib
+import importlib.metadata
 import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
+from cloudai import registration
 from cloudai.configurator import BaseAgent
 from cloudai.core import (
     BaseInstaller,
@@ -38,7 +41,15 @@ from cloudai.core import (
 )
 from cloudai.models.scenario import ReportConfig
 from cloudai.models.workload import TestDefinition
-from cloudai.registration import register_entrypoint_agents, register_entrypoint_reward_functions
+from cloudai.util import lazy_imports
+
+
+def mock_entrypoint(name: str, value: str, result: Any) -> Mock:
+    entrypoint = Mock(spec=importlib.metadata.EntryPoint)
+    entrypoint.name = name
+    entrypoint.value = value
+    entrypoint.load.return_value = result
+    return entrypoint
 
 
 class MyTestDefinition(TestDefinition):
@@ -362,21 +373,15 @@ class TestRegistry__JsonGenStrategiesMap:
 
 
 def test_entrypoint_agent_type_verified():
-    class MockEP:
-        def __init__(self, load_value: Any):
-            self._load_value = load_value
-            self.name = "name"
-            self.value = "value"
-
-        def load(self):
-            return self._load_value
-
     registry = Registry()
     old_agent = registry.agents_map.pop("name", None)
     old_ep = registry.agent_entrypoints_map.pop("name", None)
     try:
-        with patch("cloudai.registration.entry_points", return_value=[MockEP(str)]):
-            register_entrypoint_agents()
+        with patch(
+            "cloudai.registration.entry_points",
+            return_value=[mock_entrypoint("name", "builtins:str", str)],
+        ):
+            registration.register_entrypoint_agents()
 
         with (
             pytest.warns(UserWarning, match="(not a subclass of BaseAgent)"),
@@ -388,34 +393,23 @@ def test_entrypoint_agent_type_verified():
         if old_agent is not None:
             registry.update_agent("name", old_agent)
         if old_ep is not None:
-            registry.add_entrypoint_agent("name", old_ep)
+            registry.add_agent("name", old_ep)
 
 
 def test_entrypoint_agent_registration_is_lazy():
-    class MockEP:
-        name = "lazy_agent"
-        value = "lazy_agent.module:LazyAgent"
-
-        def __init__(self):
-            self.load_count = 0
-
-        def load(self):
-            self.load_count += 1
-            return MyAgent
-
     registry = Registry()
     old_agent = registry.agents_map.pop("lazy_agent", None)
     old_ep = registry.agent_entrypoints_map.pop("lazy_agent", None)
-    ep = MockEP()
+    ep = mock_entrypoint("lazy_agent", "test_registry:MyAgent", MyAgent)
 
     try:
         with patch("cloudai.registration.entry_points", return_value=[ep]):
-            register_entrypoint_agents()
+            registration.register_entrypoint_agents()
 
-        assert ep.load_count == 0
+        assert ep.load.call_count == 0
         assert registry.has_agent("lazy_agent")
         assert registry.get_agent("lazy_agent") is MyAgent
-        assert ep.load_count == 1
+        assert ep.load.call_count == 1
         assert registry.agents_map["lazy_agent"] is MyAgent
         assert "lazy_agent" not in registry.agent_entrypoints_map
     finally:
@@ -424,7 +418,133 @@ def test_entrypoint_agent_registration_is_lazy():
         if old_agent is not None:
             registry.update_agent("lazy_agent", old_agent)
         if old_ep is not None:
-            registry.add_entrypoint_agent("lazy_agent", old_ep)
+            registry.add_agent("lazy_agent", old_ep)
+
+
+def test_lazy_agent_import_path_defers_and_caches_module(tmp_path):
+    package_dir = tmp_path / "lazy_extension_fixture"
+    package_dir.mkdir()
+    (package_dir / "__init__.py").write_text("")
+    (package_dir / "agent_module.py").write_text(
+        "from cloudai.core import BaseAgent, BaseAgentConfig\n"
+        "class LazyExtensionAgent(BaseAgent):\n"
+        "    @staticmethod\n"
+        "    def get_config_class(): return BaseAgentConfig\n"
+        "    def configure(self, config): pass\n"
+        "    def select_action(self, observation=None): return None\n"
+        "    def update_policy(self, feedback): pass\n"
+    )
+    agent_name = "lazy_extension_fixture_agent"
+    module_name = "lazy_extension_fixture.agent_module"
+    registry = Registry()
+    sys.path.insert(0, str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        registry.add_agent(
+            agent_name,
+            importlib.metadata.EntryPoint(
+                name=agent_name, value=f"{module_name}:LazyExtensionAgent", group="cloudai.agents"
+            ),
+        )
+        assert module_name not in sys.modules
+        agent_class = registry.get_agent(agent_name)
+        assert agent_class.__name__ == "LazyExtensionAgent"
+        assert registry.get_agent(agent_name) is agent_class
+    finally:
+        registry.agents_map.pop(agent_name, None)
+        registry.agent_entrypoints_map.pop(agent_name, None)
+        sys.path.remove(str(tmp_path))
+        sys.modules.pop(module_name, None)
+        sys.modules.pop("lazy_extension_fixture", None)
+
+
+@pytest.mark.parametrize("previous", ["eager", "deferred", "absent"])
+@pytest.mark.parametrize("kind", ["agent", "reward_function"])
+def test_entrypoint_override_replaces_registration_and_caches_on_first_use(monkeypatch, kind, previous):
+    registry = Registry()
+    eager_map_name = "agents_map" if kind == "agent" else "reward_functions_map"
+    deferred_map_name = "agent_entrypoints_map" if kind == "agent" else "reward_function_entrypoints_map"
+    eager = {"override": MyAgent} if previous == "eager" else {}
+    deferred = {"override": mock_entrypoint("override", "old.module:Previous", None)} if previous == "deferred" else {}
+    monkeypatch.setattr(Registry, eager_map_name, eager)
+    monkeypatch.setattr(Registry, deferred_map_name, deferred)
+    replacement_path = "cloudai.configurator.grid_search:GridSearchAgent"
+    if kind == "reward_function":
+        replacement_path = "cloudai.configurator.reward_functions:identity_reward"
+    entrypoint = importlib.metadata.EntryPoint(name="override", value=replacement_path, group="test")
+    with patch.object(importlib.metadata.EntryPoint, "load", autospec=True, wraps=None) as load:
+        load.return_value = MyAgent if kind == "agent" else sum
+        if previous != "absent":
+            with pytest.raises(ValueError, match="Duplicating implementation"):
+                getattr(registry, f"add_{kind}")("override", entrypoint)
+        getattr(registry, f"update_{kind}")("override", entrypoint)
+        load.assert_not_called()
+        assert "override" not in eager
+        assert deferred["override"] is entrypoint
+        replacement = getattr(registry, f"get_{kind}")("override")
+        assert getattr(registry, f"get_{kind}")("override") is replacement
+        load.assert_called_once_with(entrypoint)
+        assert eager["override"] is replacement
+        assert "override" not in deferred
+
+
+def test_extension_setup_receives_real_registry_and_shared_lazy_imports():
+    extension_name = "extension_setup_test_agent"
+    calls = []
+
+    class MockEP:
+        name = "test_extension"
+
+        def load(self):
+            def setup(registry, *, lazy_imports):
+                calls.append((registry, lazy_imports))
+                registry.add_agent(
+                    extension_name,
+                    importlib.metadata.EntryPoint(
+                        name=extension_name, value="test_registry:MyAgent", group="cloudai.agents"
+                    ),
+                )
+
+            return setup
+
+    registry = Registry()
+    old_agent = registry.agents_map.pop(extension_name, None)
+    old_ep = registry.agent_entrypoints_map.pop(extension_name, None)
+    try:
+        with patch("cloudai.registration.entry_points", return_value=[MockEP()]) as mocked_entry_points:
+            registration.register_extensions(registry)
+
+        mocked_entry_points.assert_called_once_with(group="cloudai.extensions")
+        assert calls == [(registry, lazy_imports.lazy)]
+        assert registry.has_agent(extension_name)
+    finally:
+        registry.agents_map.pop(extension_name, None)
+        registry.agent_entrypoints_map.pop(extension_name, None)
+        if old_agent is not None:
+            registry.update_agent(extension_name, old_agent)
+        if old_ep is not None:
+            registry.add_agent(extension_name, old_ep)
+
+
+def test_extension_lazy_import_alias_defers_and_caches_module(tmp_path):
+    package_dir = tmp_path / "lazy_module_fixture"
+    package_dir.mkdir()
+    (package_dir / "__init__.py").write_text("value = 'loaded'\n")
+    alias = "extension_lazy_module_fixture"
+    module_name = "lazy_module_fixture"
+    sys.path.insert(0, str(tmp_path))
+    importlib.invalidate_caches()
+    try:
+        lazy_imports.lazy.register(alias, module_name)
+        assert module_name not in sys.modules
+        module = getattr(lazy_imports.lazy, alias)
+        assert module.value == "loaded"
+        assert getattr(lazy_imports.lazy, alias) is module
+    finally:
+        lazy_imports.lazy._extension_imports.pop(alias, None)
+        lazy_imports.lazy._extension_modules.pop(alias, None)
+        sys.path.remove(str(tmp_path))
+        sys.modules.pop(module_name, None)
 
 
 def test_lazy_entrypoint_agent_avoids_import_order_circular_import(tmp_path):
@@ -466,7 +586,11 @@ def test_lazy_entrypoint_agent_avoids_import_order_circular_import(tmp_path):
         [
             sys.executable,
             "-c",
-            "from external_pkg import agent_module; print(agent_module.CircularImportAgent.__name__)",
+            "from external_pkg import agent_module; "
+            "from cloudai.core import Registry; "
+            "from cloudai.registration import register_all; register_all(); "
+            "assert Registry().get_agent('circular_import_test_agent') is agent_module.CircularImportAgent; "
+            "print(agent_module.CircularImportAgent.__name__)",
         ],
         check=False,
         env=env,
@@ -478,38 +602,113 @@ def test_lazy_entrypoint_agent_avoids_import_order_circular_import(tmp_path):
     assert result.stdout.strip() == "CircularImportAgent"
 
 
+@pytest.mark.parametrize(
+    "entrypoint", ["explicit", "cli", "validate_scenario", "run_experiment", "list_experiments", "get_experiment"]
+)
+def test_extensions_initialize_at_runtime_entrypoints(tmp_path, entrypoint):
+    package_dir = tmp_path / "external_extension"
+    package_dir.mkdir()
+    (package_dir / "__init__.py").write_text("from .agent import CustomAgent\n")
+    (package_dir / "agent.py").write_text(
+        "from cloudai.core import GridSearchAgent\nclass CustomAgent(GridSearchAgent): pass\n"
+    )
+    (package_dir / "plugin.py").write_text(
+        "from external_extension import CustomAgent\n"
+        "calls = 0\n"
+        "def setup(registry, *, lazy_imports):\n"
+        "    global calls\n"
+        "    calls += 1\n"
+        "    registry.update_agent('grid_search', CustomAgent)\n"
+    )
+    dist_info_dir = tmp_path / "external_extension-1.0.dist-info"
+    dist_info_dir.mkdir()
+    (dist_info_dir / "METADATA").write_text("Name: external-extension\nVersion: 1.0\n")
+    (dist_info_dir / "entry_points.txt").write_text(
+        "[cloudai.extensions]\nexternal_extension = external_extension.plugin:setup\n"
+    )
+
+    env = os.environ.copy()
+    src_path = str((Path(__file__).resolve().parents[1] / "src").resolve())
+    env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), src_path, env.get("PYTHONPATH", "")])
+    script = f"""
+import pathlib
+import sys
+import external_extension
+import cloudai.api
+import cloudai.cli
+import cloudai.core
+import cloudai.registration
+
+registry = cloudai.core.Registry()
+assert not registry.systems_map
+assert not registry.agent_names()
+assert "external_extension.plugin" not in sys.modules
+entrypoint = {entrypoint!r}
+if entrypoint == "explicit":
+    cloudai.registration.register_all()
+elif entrypoint == "cli":
+    from click.testing import CliRunner
+    result = CliRunner().invoke(cloudai.cli.main, ["--help"])
+    assert result.exit_code == 0, result.output
+else:
+    missing = pathlib.Path({str(tmp_path / "missing.toml")!r})
+    args = (missing,) if entrypoint == "list_experiments" else (missing, missing)
+    try:
+        getattr(cloudai.api, entrypoint)(*args)
+    except (OSError, cloudai.core.SystemConfigParsingError):
+        pass
+assert "standalone" in registry.systems_map
+assert registry.get_agent("grid_search") is external_extension.CustomAgent
+cloudai.registration.register_all()
+from external_extension import plugin
+assert plugin.calls == 1
+print("ok")
+"""
+    result = subprocess.run([sys.executable, "-c", script], check=False, env=env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+def test_registration_failure_is_not_retried(monkeypatch):
+    monkeypatch.setattr(registration, "_registration_state", "new")
+    with patch.object(registration, "_register_builtins", side_effect=ValueError("broken")) as initialize:
+        with pytest.raises(ValueError, match="broken"):
+            registration.register_all()
+        with pytest.raises(RuntimeError, match="failed"):
+            registration.register_all()
+        initialize.assert_called_once_with()
+
+
+def test_recursive_registration_fails_clearly(monkeypatch):
+    monkeypatch.setattr(registration, "_registration_state", "new")
+    with (
+        patch.object(registration, "_register_builtins", side_effect=registration.register_all),
+        pytest.raises(RuntimeError, match="running"),
+    ):
+        registration.register_all()
+
+
 def test_entrypoint_reward_function_registration_is_lazy():
     def reward(values: list[float]) -> float:
         return sum(values)
 
-    class MockEP:
-        name = "lazy_reward"
-        value = "reward_package:reward"
-
-        def __init__(self):
-            self.load_count = 0
-
-        def load(self):
-            self.load_count += 1
-            return reward
-
     registry = Registry()
     old_reward = registry.reward_functions_map.pop("lazy_reward", None)
     old_ep = registry.reward_function_entrypoints_map.pop("lazy_reward", None)
-    ep = MockEP()
+    ep = mock_entrypoint("lazy_reward", "reward_package:reward", reward)
 
     try:
         with patch("cloudai.registration.entry_points", return_value=[ep]) as mocked_entry_points:
-            register_entrypoint_reward_functions()
+            registration.register_entrypoint_reward_functions()
 
         mocked_entry_points.assert_called_once_with(group="cloudai.reward_functions")
-        assert ep.load_count == 0
+        assert ep.load.call_count == 0
         assert registry.has_reward_function("lazy_reward")
         assert "lazy_reward" in registry.reward_function_names()
         assert registry.get_reward_function("lazy_reward") is reward
-        assert ep.load_count == 1
+        assert ep.load.call_count == 1
         assert registry.get_reward_function("lazy_reward") is reward
-        assert ep.load_count == 1
+        assert ep.load.call_count == 1
         assert "lazy_reward" not in registry.reward_function_entrypoints_map
     finally:
         registry.reward_functions_map.pop("lazy_reward", None)
@@ -517,23 +716,18 @@ def test_entrypoint_reward_function_registration_is_lazy():
         if old_reward is not None:
             registry.update_reward_function("lazy_reward", old_reward)
         if old_ep is not None:
-            registry.add_entrypoint_reward_function("lazy_reward", old_ep)
+            registry.add_reward_function("lazy_reward", old_ep)
 
 
 def test_entrypoint_reward_function_type_verified():
-    class MockEP:
-        name = "invalid_reward"
-        value = "reward_package:not_callable"
-
-        def load(self):
-            return 42
-
     registry = Registry()
     old_reward = registry.reward_functions_map.pop("invalid_reward", None)
     old_ep = registry.reward_function_entrypoints_map.pop("invalid_reward", None)
 
     try:
-        registry.add_entrypoint_reward_function("invalid_reward", MockEP())
+        registry.add_reward_function(
+            "invalid_reward", mock_entrypoint("invalid_reward", "reward_package:not_callable", 42)
+        )
         with (
             pytest.warns(UserWarning, match="not callable"),
             pytest.raises(TypeError, match="not callable"),
@@ -545,16 +739,10 @@ def test_entrypoint_reward_function_type_verified():
         if old_reward is not None:
             registry.update_reward_function("invalid_reward", old_reward)
         if old_ep is not None:
-            registry.add_entrypoint_reward_function("invalid_reward", old_ep)
+            registry.add_reward_function("invalid_reward", old_ep)
 
 
 def test_entrypoint_reward_function_duplicate_and_update_behavior():
-    class MockEP:
-        value = "reward_package:reward"
-
-        def load(self):
-            return sum
-
     registry = Registry()
     names = ["concrete_reward", "entrypoint_reward"]
     old_rewards = {name: registry.reward_functions_map.pop(name, None) for name in names}
@@ -566,11 +754,11 @@ def test_entrypoint_reward_function_duplicate_and_update_behavior():
     try:
         registry.add_reward_function("concrete_reward", replacement)
         with pytest.raises(ValueError, match="Duplicating implementation"):
-            registry.add_entrypoint_reward_function("concrete_reward", MockEP())
+            registry.add_reward_function("concrete_reward", mock_entrypoint("reward", "builtins:sum", sum))
 
-        registry.add_entrypoint_reward_function("entrypoint_reward", MockEP())
+        registry.add_reward_function("entrypoint_reward", mock_entrypoint("reward", "builtins:sum", sum))
         with pytest.raises(ValueError, match="Duplicating implementation"):
-            registry.add_entrypoint_reward_function("entrypoint_reward", MockEP())
+            registry.add_reward_function("entrypoint_reward", mock_entrypoint("reward", "builtins:sum", sum))
         with pytest.raises(ValueError, match="Duplicating implementation"):
             registry.add_reward_function("entrypoint_reward", replacement)
 
@@ -583,8 +771,9 @@ def test_entrypoint_reward_function_duplicate_and_update_behavior():
             registry.reward_function_entrypoints_map.pop(name, None)
             if old_rewards[name] is not None:
                 registry.update_reward_function(name, old_rewards[name])  # type: ignore
-            if old_eps[name] is not None:
-                registry.add_entrypoint_reward_function(name, old_eps[name])
+            old_ep = old_eps[name]
+            if old_ep is not None:
+                registry.add_reward_function(name, old_ep)
 
 
 def test_lazy_entrypoint_reward_function_avoids_import_order_circular_import(tmp_path):
@@ -614,6 +803,7 @@ def test_lazy_entrypoint_reward_function_avoids_import_order_circular_import(tmp
             sys.executable,
             "-c",
             "from cloudai.core import Registry; "
+            "from cloudai.registration import register_all; register_all(); "
             "print(Registry().get_reward_function('circular_import_reward')([1, 2]))",
         ],
         check=False,

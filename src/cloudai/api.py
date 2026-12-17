@@ -22,6 +22,7 @@ import pydantic
 import cloudai.core
 import cloudai.handlers
 import cloudai.models.output
+import cloudai.registration
 
 
 def validate_scenario(
@@ -38,6 +39,7 @@ def validate_scenario(
     not create a runner, install workload dependencies, or submit jobs.
 
     Raises:
+        RuntimeError: If registry or extension initialization fails.
         OSError: If a configuration file cannot be read or tests_dir is missing.
         cloudai.core.SystemConfigParsingError: If the system configuration is invalid.
         cloudai.core.TestConfigParsingError: If a required workload definition is invalid.
@@ -45,6 +47,7 @@ def validate_scenario(
         cloudai.core.MissingTestError: If a referenced test is not defined.
         ValueError: If the tests directory contains duplicate test names.
     """
+    cloudai.registration.register_all()
     cloudai.handlers.load_experiment(
         scenario.expanduser().resolve(),
         system.expanduser().resolve(),
@@ -71,6 +74,7 @@ def run_experiment(
     Configuration and setup errors raise exceptions. Workload failures are
     reflected in the returned experiment status.
     """
+    cloudai.registration.register_all()
     parsed_system, tests, parsed_scenario = cloudai.handlers.load_experiment(
         scenario.expanduser().resolve(),
         system.expanduser().resolve(),
@@ -89,6 +93,7 @@ def run_experiment(
 
 def list_experiments(system: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
     """List saved experiment IDs and result directories for a system."""
+    cloudai.registration.register_all()
     output_dir = cloudai.core.Parser.parse_system(system.expanduser().resolve()).output_path.expanduser().resolve()
     if not output_dir.exists():
         return []
@@ -104,6 +109,7 @@ def list_experiments(system: pathlib.Path) -> list[tuple[str, pathlib.Path]]:
 
 def get_experiment(exp_id: str | pathlib.Path, system: str | pathlib.Path) -> cloudai.models.output.Experiment:
     """Load an experiment by ID or result directory."""
+    cloudai.registration.register_all()
     parsed_system = cloudai.core.Parser.parse_system(pathlib.Path(system).expanduser().resolve())
     system_output = parsed_system.output_path.expanduser().resolve()
 

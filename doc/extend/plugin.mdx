@@ -1,0 +1,96 @@
+---
+title: Package extensions
+description: Register packaged CloudAI extensions through one entry point.
+---
+
+CloudAI can discover a package extension through the `cloudai.extensions` entry-point group. One setup function can register multiple capabilities with CloudAI's real `Registry`.
+
+```toml
+[project.entry-points."cloudai.extensions"]
+example = "example_plugin.cloudai_plugin:setup"
+```
+
+The setup function receives the `Registry` singleton and CloudAI's shared lazy-import registry. It runs after CloudAI's built-in registrations have completed. The CLI and public `cloudai.api` functions initialize the registry at runtime; importing CloudAI or an extension module does not run setup.
+
+```python
+# example_plugin/cloudai_plugin.py
+from __future__ import annotations
+
+import importlib.metadata
+import importlib.util
+import typing
+
+import example_plugin.workloads.example
+
+if typing.TYPE_CHECKING:
+    import cloudai.core
+    import cloudai.util.lazy_imports
+
+
+def setup(
+    registry: cloudai.core.Registry,
+    *,
+    lazy_imports: cloudai.util.lazy_imports.LazyImports,
+) -> None:
+    registry.add_test_definition(
+        "ExampleWorkload",
+        example_plugin.workloads.example.ExampleTestDefinition,
+    )
+
+    # Register built-in dependencies of the plugin without importing them.
+    lazy_imports.register("example_metrics", "example_plugin.metrics")
+
+    # find_spec checks whether the top-level package is discoverable. It does
+    # not import torch or the agent implementation module.
+    if importlib.util.find_spec("torch") is not None:
+        registry.add_agent(
+            "torch_agent",
+            importlib.metadata.EntryPoint(
+                name="torch_agent",
+                value="example_plugin.agents.torch_agent:TorchAgent",
+                group="cloudai.agents",
+            ),
+        )
+```
+
+Here, `ExampleTestDefinition` is your workload's `cloudai.core.TestDefinition` subclass, imported and registered eagerly. Register its execution strategies for the supported systems as described in [Add a workload](/extend/workload).
+
+Pass an implementation directly to register it eagerly, or pass an `importlib.metadata.EntryPoint` to defer its import. Both `add_agent` and `add_reward_function` accept either form. CloudAI resolves entry points with `EntryPoint.load()`, validates the result, and caches it on first use.
+
+Keep the setup module lightweight. Loading the extension imports its package and setup module, so avoid importing heavy dependencies or agent implementation modules at their top level.
+
+Use `add_*` for a new name and `update_*` to create or explicitly replace a registration, including a built-in. For example, with the same imports as above:
+
+```python
+def setup(
+    registry: cloudai.core.Registry,
+    *,
+    lazy_imports: cloudai.util.lazy_imports.LazyImports,
+) -> None:
+    registry.update_agent(
+        "grid_search",
+        importlib.metadata.EntryPoint(
+            name="grid_search",
+            value="example_plugin.agents:CustomGridSearchAgent",
+            group="cloudai.agents",
+        ),
+    )
+```
+
+Replacing a registration discards its cached implementation, if any. Passing a class or function replaces it eagerly; passing an entry point keeps the replacement deferred. Other registry entities continue to use their existing `add_*` and `update_*` methods with concrete implementations.
+
+The `cloudai.agents` and `cloudai.reward_functions` discovery groups remain supported and feed the same registration methods. Choose either a dedicated entry point or plugin setup for each registration: duplicate names raise an error regardless of how they were discovered.
+
+Code calling `add_entrypoint_agent` or `add_entrypoint_reward_function` should now pass the same entry-point object to `add_agent` or `add_reward_function`, respectively.
+
+Applications using lower-level interfaces such as `Parser`, `Runner`, or `Registry` directly must initialize once before using registrations:
+
+```python
+import cloudai.registration
+
+cloudai.registration.register_all()
+```
+
+Call this from application startup, after module imports have completed. Repeated calls do nothing after successful initialization, so wrappers can initialize before adding their own registrations and then invoke the standard CLI or Python API. If initialization fails, correct the error and start a new process; initialization is not retried against a partially populated registry.
+
+Previously, importing `cloudai` populated the registry automatically. Programs relying on that behavior must add this explicit startup call. Plugin setup functions should register implementations without calling `register_all()` recursively.

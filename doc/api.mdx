@@ -1,6 +1,7 @@
 <Anchor id="python-api" />
 
 `cloudai.api` lets a Python program validate or run a scenario and find its saved results.
+Each API function initializes built-in registrations and installed extensions on first use. Importing the module does not initialize the registry. Lower-level integrations initialize explicitly as described in [Package extensions](/extend/plugin).
 Prepare the Fio environment from [Run your first experiment](/tutorial) first. For integration patterns, see [Automate experiments](/automation/index).
 Pass configuration file paths as `pathlib.Path` objects:
 

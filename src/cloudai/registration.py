@@ -16,13 +16,18 @@
 
 from importlib.metadata import entry_points
 
+import cloudai.util.lazy_imports
+from cloudai.core import Registry
+
+_registration_state = "new"
+
 
 def register_entrypoint_agents():
     from cloudai.core import Registry
 
     eps = entry_points(group="cloudai.agents")
     for ep in eps:
-        Registry().add_entrypoint_agent(ep.name, ep)
+        Registry().add_agent(ep.name, ep)
 
 
 def register_entrypoint_reward_functions():
@@ -30,10 +35,47 @@ def register_entrypoint_reward_functions():
 
     eps = entry_points(group="cloudai.reward_functions")
     for ep in eps:
-        Registry().add_entrypoint_reward_function(ep.name, ep)
+        Registry().add_reward_function(ep.name, ep)
+
+
+def register_extensions(registry: Registry) -> None:
+    """
+    Load installed CloudAI extensions after built-in registration completes.
+
+    Extension entry points must reference a setup function accepting the real
+    CloudAI Registry and the shared lazy-import registry.
+    """
+    for ep in entry_points(group="cloudai.extensions"):
+        try:
+            setup = ep.load()
+            if not callable(setup):
+                raise TypeError(f"CloudAI extension '{ep.name}' must resolve to a callable setup function.")
+            setup(registry, lazy_imports=cloudai.util.lazy_imports.lazy)
+        except Exception as exc:
+            raise RuntimeError(f"Failed to initialize CloudAI extension '{ep.name}'.") from exc
 
 
 def register_all():
+    """Initialize built-ins and installed extensions once, at application startup."""
+    global _registration_state
+    if _registration_state == "done":
+        return
+    if _registration_state != "new":
+        raise RuntimeError(f"CloudAI registration is already {_registration_state}.")
+
+    _registration_state = "running"
+    try:
+        _register_builtins()
+        register_entrypoint_agents()
+        register_entrypoint_reward_functions()
+        register_extensions(Registry())
+    except Exception:
+        _registration_state = "failed"
+        raise
+    _registration_state = "done"
+
+
+def _register_builtins():
     """Register all workloads, systems, runners, installers, and strategies."""
     from cloudai.configurator.grid_search import GridSearchAgent
     from cloudai.configurator.reward_functions import (
@@ -395,6 +437,3 @@ def register_all():
     Registry().add_reward_function("ai_dynamo_weighted_normalized", ai_dynamo_weighted_normalized_reward)
     Registry().add_reward_function("ai_dynamo_ratio_normalized", ai_dynamo_ratio_normalized_reward)
     Registry().add_reward_function("ai_dynamo_log_scale", ai_dynamo_log_scale_reward)
-
-    register_entrypoint_agents()
-    register_entrypoint_reward_functions()
