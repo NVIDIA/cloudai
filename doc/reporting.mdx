@@ -38,10 +38,14 @@ CloudAI writes `experiment.json` in each scenario's results directory.
 
 | Record | Contents |
 | --- | --- |
-| Scenario | Scenario details, system name, submitting username (`user`), and `tests`. |
+| Scenario | Experiment ID (`id`), UUID (`uuid`), scenario details, system name, submitting username (`user`), and `tests`. |
 | Test case | Execution records in `runs` and recorded metrics. |
 | Run | Iteration or DSE-step number, process/job ID, status, timing, result path, and workload metrics. |
 
+- `id` is the generated result-directory name. `uuid` is a UUID4 string generated for each new experiment,
+  or a custom string supplied through `--experiment-uuid` or the API's `experiment_uuid` argument.
+- The UUID stays the same throughout execution and does not affect result paths or lookup by ID.
+  Older experiment files without `uuid` load with `uuid=None` in the Python model.
 - Slurm uses the cluster-reported system name.
 - Older files or failed username lookups have an empty `user`; lookup failures log a warning.
 - Timestamps use UTC; durations use seconds. Unknown timestamps are `null`.
@@ -77,7 +81,7 @@ Missing iteration lines produce no observations. This matches the per-test CSV r
 This example comes from a Slurm NCCL all-reduce run on one node with eight H100 GPUs. DSE tried `Ring` and `Tree`
 in two steps. `Ring` (step 1) won using inverse latency as the reward, so its measurements appear in `tests[].metrics`.
 
-Identifiers and paths are anonymized. To keep the example small, each metrics list includes only out-of-place latency
+This historical example predates the `uuid` field. Identifiers and paths are anonymized. To keep the example small, each metrics list includes only out-of-place latency
 and bus bandwidth for 1 MiB messages. Measurement values, timing, and DSE selection are unchanged.
 
 [View the complete experiment.json example](https://github.com/NVIDIA/cloudai/blob/main/doc/examples/nccl-dse/experiment.json).

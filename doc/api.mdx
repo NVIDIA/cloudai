@@ -43,17 +43,17 @@ CloudAI also writes `experiment.json`; write failures are logged, so the file ma
 
 | Option | Use |
 | --- | --- |
-| `experiment_id="today"` | Use `today` as the experiment ID and result directory name. |
+| `experiment_uuid="today"` | Record a custom UUID string in the experiment metadata. |
 | `mode="dry-run"` | Generate commands without running workloads. |
 | `single_sbatch=True` | Execute through one Slurm allocation. |
 | `hook_dir` | Select a custom hook directory. |
 | `on_start` | Connect experiment startup and cancellation to your application. |
 
-Omitting `experiment_id` keeps the default `<scenario>_<timestamp>` ID.
-Custom IDs must be non-empty and contain only Unicode letters, decimal digits, dashes (`-`), and underscores (`_`).
-The first character must be a letter, decimal digit, or underscore.
-Results are saved under the system output directory. Invalid IDs raise `ValueError`;
-an existing result path raises `FileExistsError` so earlier results are preserved.
+CloudAI generates a UUID4 string for each new experiment unless `experiment_uuid` is supplied.
+The UUID is metadata: custom values are preserved as strings and do not change the generated
+`<scenario>_<timestamp>` ID or result directory. Startup callbacks, the returned snapshot, and
+`experiment.json` contain the same UUID. Older saved experiments without this field load with `uuid=None`.
+Continue using the experiment ID or result path for `get_experiment`.
 
 <Anchor id="find-saved-experiments" />
 

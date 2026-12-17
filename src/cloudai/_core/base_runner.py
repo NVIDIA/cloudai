@@ -17,6 +17,7 @@
 import datetime
 import logging
 import time
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from pathlib import Path
@@ -79,6 +80,7 @@ class BaseRunner(ABC):
         output_path = self.scenario_root.absolute()
         experiment = cloudai.models.output.Experiment(
             id=output_path.name,
+            uuid=str(uuid.uuid4()),
             name=self.test_scenario.name,
             system_name=self.system.name,
             user=get_current_username(),

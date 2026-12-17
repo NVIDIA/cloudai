@@ -52,14 +52,10 @@ class Runner:
         test_scenario: TestScenario,
         *,
         runner_class: type[BaseRunner] | None = None,
-        experiment_id: str | None = None,
+        experiment_uuid: str | None = None,
     ):
         logging.info(f"Initializing Runner [{mode.upper()}] mode")
-        if experiment_id is not None:
-            self.runner = self.create_runner(
-                mode, system, test_scenario, runner_class=runner_class, experiment_id=experiment_id
-            )
-        elif runner_class is None:
+        if runner_class is None:
             warnings.warn(
                 "Runner.create_runner() compatibility with its former three-argument signature is deprecated and "
                 "will be removed in CloudAI 1.9.1.",
@@ -70,6 +66,9 @@ class Runner:
         else:
             self.runner = self.create_runner(mode, system, test_scenario, runner_class=runner_class)
 
+        if experiment_uuid is not None:
+            self.runner.experiment_output.experiment.uuid = experiment_uuid
+
     def create_runner(
         self,
         mode: str,
@@ -77,7 +76,6 @@ class Runner:
         test_scenario: TestScenario,
         *,
         runner_class: type[BaseRunner] | None = None,
-        experiment_id: str | None = None,
     ) -> BaseRunner:
         """
         Dynamically create a runner instance based on the system's scheduler type.
@@ -87,7 +85,6 @@ class Runner:
             system (System): The system configuration.
             test_scenario (TestScenario): The test scenario to run.
             runner_class (type[BaseRunner] | None): Override for this invocation.
-            experiment_id (str | None): Result directory name; defaults to the scenario name and timestamp.
 
         Returns:
             BaseRunner: A runner instance suitable for the system.
@@ -107,21 +104,8 @@ class Runner:
 
         if not system.output_path.exists():
             system.output_path.mkdir()
-        if experiment_id is None:
-            current_time = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-            results_root = system.output_path / f"{test_scenario.name}_{current_time}"
-        else:
-            if (
-                not experiment_id
-                or experiment_id.startswith("-")
-                or not all(c.isalpha() or c.isdecimal() or c in "-_" for c in experiment_id)
-            ):
-                raise ValueError(
-                    "Experiment ID must be non-empty, must not start with '-', "
-                    "and must contain only Unicode letters, decimal digits, '-' and '_'."
-                )
-            results_root = system.output_path / experiment_id
-            results_root.mkdir()
+        current_time = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        results_root = system.output_path / f"{test_scenario.name}_{current_time}"
 
         return runner_class(mode, system, test_scenario, results_root)
 

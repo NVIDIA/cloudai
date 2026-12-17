@@ -44,12 +44,10 @@ cloudai run\
     --test-scenario conf/experimental/quickstart/nccl.toml
 ```
 
-Pass `--experiment-id today` to use `today` as the experiment ID and save results in
-`<output-dir>/today`. This option is available for both `run` and `dry-run` and works
-with `--output-dir`. The default ID remains `<scenario>_<timestamp>`.
-Custom IDs must be non-empty and contain only Unicode letters, decimal digits, dashes (`-`), and underscores (`_`).
-The first character must be a letter, decimal digit, or underscore.
-An existing result path causes the command to fail, preserving earlier results.
+Pass `--experiment-uuid today` to record `"today"` in the root `uuid` field of `experiment.json`.
+This option is available for both `run` and `dry-run`. When omitted, CloudAI generates a UUID4 string.
+Custom UUIDs are metadata strings; the experiment ID and result directory keep the generated
+`<scenario>_<timestamp>` name.
 
 <Anchor id="dry-run-1" />
 

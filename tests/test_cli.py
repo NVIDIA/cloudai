@@ -176,7 +176,7 @@ def test_job_submission_error_fails_the_run(monkeypatch: pytest.MonkeyPatch, cap
         output_dir=None,
         mode="run",
         single_sbatch=False,
-        experiment_id=None,
+        experiment_uuid=None,
         enable_cache_without_check=False,
     )
 
@@ -185,25 +185,23 @@ def test_job_submission_error_fails_the_run(monkeypatch: pytest.MonkeyPatch, cap
 
 
 @pytest.mark.parametrize("subcommand", ["run", "dry-run"])
-@pytest.mark.parametrize("experiment_id", [None, "today", "../invalid"])
-def test_experiment_id(
-    subcommand: str, experiment_id: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("experiment_uuid", [None, "today", "custom / run\n#1"])
+def test_experiment_uuid(
+    subcommand: str, experiment_uuid: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     system_cfg, scenario_cfg = tmp_path / "system.toml", tmp_path / "scenario.toml"
     system_cfg.touch()
     scenario_cfg.touch()
     create_runner = MagicMock()
-    if experiment_id == "../invalid":
-        create_runner.side_effect = ValueError("Experiment ID must be a directory name")
     monkeypatch.setattr(cloudai.handlers, "load_experiment", lambda *args, **kwargs: (MagicMock(), [], MagicMock()))
     monkeypatch.setattr(cloudai.handlers, "create_experiment_runner", create_runner)
     monkeypatch.setattr(cloudai.handlers, "execute_experiment", lambda *args, **kwargs: True)
     monkeypatch.setattr("cloudai.cli.cli.register_signal_handlers", lambda *_: None)
     args = [subcommand, "--system-config", str(system_cfg), "--test-scenario", str(scenario_cfg)]
-    if experiment_id is not None:
-        args += ["--experiment-id", experiment_id]
+    if experiment_uuid is not None:
+        args += ["--experiment-uuid", experiment_uuid]
 
     result = CliRunner().invoke(main, args)
 
-    assert result.exit_code == (1 if experiment_id == "../invalid" else 0)
-    assert create_runner.call_args.kwargs["experiment_id"] == experiment_id
+    assert result.exit_code == 0
+    assert create_runner.call_args.kwargs["experiment_uuid"] == experiment_uuid

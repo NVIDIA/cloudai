@@ -119,44 +119,25 @@ def test_runner_uses_explicit_class_without_registered_scheduler(slurm_system: S
 
 
 @pytest.mark.parametrize("single_sbatch", [False, True])
-@pytest.mark.parametrize("experiment_id", ["today", "сегодня_运行-\uff12\uff10\uff12\uff16"])
-def test_create_experiment_runner_with_id(
+@pytest.mark.parametrize("experiment_uuid", ["today", "сегодня / run\n#1"])
+def test_create_experiment_runner_with_uuid(
     slurm_system: SlurmSystem,
     dse_tr: TestRun,
     monkeypatch: pytest.MonkeyPatch,
     single_sbatch: bool,
-    experiment_id: str,
+    experiment_uuid: str,
 ) -> None:
     monkeypatch.setattr(SlurmSystem, "update", lambda *_: None)
     scenario = TestScenario(name="scenario", test_runs=[dse_tr])
 
     runner = create_experiment_runner(
-        slurm_system, scenario, mode="dry-run", single_sbatch=single_sbatch, experiment_id=experiment_id
+        slurm_system, scenario, mode="dry-run", single_sbatch=single_sbatch, experiment_uuid=experiment_uuid
     )
 
-    assert runner.runner.scenario_root == slurm_system.output_path / experiment_id
-    assert runner.runner.experiment_output.snapshot().id == experiment_id
-
-
-@pytest.mark.parametrize("single_sbatch", [False, True])
-def test_create_experiment_runner_rejects_leading_dash_in_current_directory(
-    slurm_system: SlurmSystem,
-    dse_tr: TestRun,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    single_sbatch: bool,
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(SlurmSystem, "update", lambda *_: None)
-    slurm_system.output_path = Path(".")
-    scenario = TestScenario(name="scenario", test_runs=[dse_tr])
-
-    with pytest.raises(ValueError, match="must not start with '-'"):
-        create_experiment_runner(
-            slurm_system, scenario, mode="dry-run", single_sbatch=single_sbatch, experiment_id="-today"
-        )
-
-    assert not Path("-today").exists()
+    assert runner.runner.scenario_root.parent == slurm_system.output_path
+    assert runner.runner.scenario_root.name.startswith("scenario_")
+    assert runner.runner.experiment_output.snapshot().id == runner.runner.scenario_root.name
+    assert runner.runner.experiment_output.snapshot().uuid == experiment_uuid
 
 
 @pytest.mark.parametrize("dep", ["start_post_comp", "start_post_init", "end_post_comp"])

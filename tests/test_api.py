@@ -16,9 +16,11 @@
 
 import collections.abc
 import datetime
+import json
 import pathlib
 import signal
 import tarfile
+import uuid
 
 import pytest
 import toml
@@ -147,11 +149,11 @@ def test_validate_scenario(
         ("run", True, "cancelled", 0),
     ],
 )
-@pytest.mark.parametrize("experiment_id", [None, "today", "_today-2026", "сегодня_运行-\uff12\uff10\uff12\uff16"])
+@pytest.mark.parametrize("experiment_uuid", [None, "today", "сегодня / run\n#1"])
 @pytest.mark.usefixtures("mock_standalone_execution")
 def test_run_experiment(
     mode: str,
-    experiment_id: str | None,
+    experiment_uuid: str | None,
     cancel_on_start: bool,
     expected_status: str,
     expected_runs: int,
@@ -180,7 +182,7 @@ def test_run_experiment(
         scenario_config,
         system_config,
         mode=mode,
-        experiment_id=experiment_id,
+        experiment_uuid=experiment_uuid,
         on_start=on_start,
     )
 
@@ -193,10 +195,14 @@ def test_run_experiment(
     assert experiment.status == expected_status
     assert len(experiment.tests[0].runs) == expected_runs
     assert experiment.id == pathlib.Path(experiment.path).name
-    if experiment_id is not None:
-        assert experiment.id == experiment_id
+    assert experiment.id.startswith("api-test_")
+    assert started_experiments[0].uuid == started_outputs[0].uuid == experiment.uuid
+    assert cloudai.api.get_experiment(experiment.id, system_config).uuid == experiment.uuid
+    if experiment_uuid is not None:
+        assert experiment.uuid == experiment_uuid
     else:
-        assert experiment.id.startswith("api-test_")
+        assert experiment.uuid is not None
+        assert uuid.UUID(experiment.uuid).version == 4
     assert signal.getsignal(signal.SIGINT) == signal_handler
 
     if expected_status == "failed":
@@ -296,57 +302,20 @@ def test_get_experiment_rejects_invalid_input(
         cloudai.api.get_experiment(exp_id, system_config)
 
 
-@pytest.mark.parametrize(
-    "experiment_id",
-    [
-        "",
-        ".",
-        "..",
-        "../other",
-        "nested/id",
-        "/absolute",
-        "nested\\id",
-        "bad\0id",
-        "my run",
-        "today's-run",
-        'today"',
-        "today\nexit 1\n#",
-        "today\rexit",
-        "today\t",
-        "today;echo",
-        "today$(id)",
-        "today`id`",
-        "today&",
-        "today|",
-        "today>file",
-        "today<file",
-        "today*",
-        "today?",
-        "today[0]",
-        "today%j",
-        "today.tgz",
-        "-today",
-        "--help",
-        "-",
-        "today\u2028exit",
-    ],
-)
-def test_run_experiment_rejects_invalid_id(
-    system_config: pathlib.Path, scenario_config: pathlib.Path, experiment_id: str
+@pytest.mark.parametrize("experiment_uuid", [None, "today"])
+def test_get_experiment_uuid_compatibility(
+    system_config: pathlib.Path,
+    saved_experiment: tuple[cloudai.models.output.Experiment, pathlib.Path],
+    experiment_uuid: str | None,
 ) -> None:
-    with pytest.raises(ValueError, match="Experiment ID must"):
-        cloudai.api.run_experiment(scenario_config, system_config, experiment_id=experiment_id)
+    experiment, experiment_path = saved_experiment
+    data = experiment.model_dump()
+    if experiment_uuid is None:
+        data.pop("uuid")
+    else:
+        data["uuid"] = experiment_uuid
+    (experiment_path / "experiment.json").write_text(json.dumps(data))
 
-
-@pytest.mark.usefixtures("mock_standalone_execution")
-def test_run_experiment_rejects_existing_id(system_config: pathlib.Path, scenario_config: pathlib.Path) -> None:
-    experiment = cloudai.api.run_experiment(scenario_config, system_config, mode="dry-run", experiment_id="today")
-    experiment_file = pathlib.Path(experiment.path) / "experiment.json"
-    original = experiment_file.read_bytes()
-
-    with pytest.raises(FileExistsError):
-        cloudai.api.run_experiment(scenario_config, system_config, mode="dry-run", experiment_id="today")
-
-    assert experiment_file.read_bytes() == original
-    assert cloudai.api.get_experiment("today", system_config) == experiment
-    assert cloudai.api.list_experiments(system_config) == [("today", pathlib.Path(experiment.path))]
+    first = cloudai.api.get_experiment(experiment.id, system_config)
+    second = cloudai.api.get_experiment(experiment.id, system_config)
+    assert first.uuid == second.uuid == experiment_uuid

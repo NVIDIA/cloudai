@@ -273,7 +273,7 @@ def create_experiment_runner(
     *,
     mode: str = "run",
     single_sbatch: bool = False,
-    experiment_id: str | None = None,
+    experiment_uuid: str | None = None,
 ) -> Runner:
     """Prepare the system and create a runner for one experiment."""
     if single_sbatch and not isinstance(system, SlurmSystem):
@@ -284,7 +284,7 @@ def create_experiment_runner(
         system.monitor_interval = 1
     system.update()
     runner_class = SingleSbatchRunner if single_sbatch else Registry().runners_map.get(system.scheduler.lower())
-    return Runner(mode, system, scenario, runner_class=runner_class, experiment_id=experiment_id)
+    return Runner(mode, system, scenario, runner_class=runner_class, experiment_uuid=experiment_uuid)
 
 
 def _ensure_installation(
