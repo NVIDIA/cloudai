@@ -18,7 +18,7 @@ A new pipeline `<name>` follows the same scheme: `CloudAI/<Name>/` and the
 | `Jenkinsfile.launcher` | CI pipeline launcher; runs the leaf jobs in parallel |
 | `pipeline/<leaf>_matrix.yaml` | The stage one leaf job runs |
 | `pipeline/release_matrix.yaml` | Every stage of the release job |
-| `dockerfiles/` | Images the release job uses: built by the job (antivirus) or by hand (Black Duck) |
+| `dockerfiles/` | The antivirus image the release job builds |
 | `header-check.yml` | Copyright-header policy for `header_check.py` |
 
 ## CI pipeline
@@ -73,12 +73,13 @@ check, Black Duck scan and reports, secret scan, Coverity scan, coverage, and,
 for release tags only, an antivirus scan of the GitHub release tarball. The
 result is mailed to whoever started the run.
 
-The Black Duck and Coverity images come from IL Artifactory
+The Coverity image comes from IL Artifactory
 (`sw-nbu-swx-hpcx-docker-local/tools/x86_64/`). The job builds the antivirus
 image from `dockerfiles/Dockerfile.antivirus` and pushes it there as
 `tools/x86_64/cloudai-antivirus` when its tag is missing.
-`dockerfiles/Dockerfile.blackduck` is the recipe of the Black Duck image, which
-is built and pushed by hand.
+Black Duck runs on the DevOps `toolbox/blackduck_reports` image, which has no
+token of its own: the job passes `cloudai-blackduck-token` to the scan and the
+report.
 
 ## Changing CI
 
