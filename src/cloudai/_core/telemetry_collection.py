@@ -14,7 +14,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
 from __future__ import annotations
 
 import logging
@@ -32,43 +31,29 @@ if TYPE_CHECKING:
 
 
 def read_window(run_path: Path) -> tuple[datetime, datetime]:
-    """
-    Return the workload window of a run as recorded by the job, with its time zone.
-
-    Raises:
-        ValueError: if the file does not hold a start and an end time.
-    """
+    """Read the workload times with the UTC offsets recorded on the cluster."""
     window = toml.load(run_path / "telemetry" / TELEMETRY_WINDOW_FILE)
     start, end = window.get("start"), window.get("end")  # no "end" means the job did not get past the workload
     if not isinstance(start, datetime) or not isinstance(end, datetime):
         raise ValueError(f"{TELEMETRY_WINDOW_FILE} does not hold a start and an end time")
+    if start.tzinfo is None or end.tzinfo is None or end < start:
+        raise ValueError(f"{TELEMETRY_WINDOW_FILE} needs ordered timestamps with UTC offsets")
     return start, end
 
 
-def collect_telemetry_after_job(
-    test_run: TestRun, nodes: list[str], fallback_window: tuple[datetime, datetime] | None = None
-) -> None:
-    """
-    Let every enabled telemetry source of a finished run fetch its counters; a failure is logged, never raised.
-
-    Args:
-        test_run: The run that has finished.
-        nodes: Names of the nodes the job ran on.
-        fallback_window: Start and end of the job, used when the job did not record a workload window.
-    """
+def collect_telemetry_after_job(test_run: TestRun, nodes: list[str]) -> None:
+    """Query only the recorded workload window. Allocation times can include hooks or other cases."""
     sources = {name: config for name, config in test_run.telemetry.items() if config.enable}
-    if not sources:
+    if not sources or not (test_run.output_path / "telemetry").is_dir():
         return
     try:
         start, end = read_window(test_run.output_path)
     except (ValueError, OSError, toml.TomlDecodeError) as e:
-        if fallback_window is None:
-            logging.warning(f"No workload window for {test_run.name}, telemetry is not collected after the job: {e}")
-            return
-        start, end = fallback_window
+        logging.warning(f"Skipping post-job telemetry for {test_run.name}: {e}")
+        return
 
     for name, config in sources.items():
         try:
-            Registry().telemetry_source(name, config, test_run.output_path).collect_after_job(nodes, start, end)
+            Registry().telemetry_source(name, config, test_run.output_path).collect_after_job(nodes.copy(), start, end)
         except Exception as e:
             logging.warning(f"Telemetry source '{name}' failed to collect for {test_run.name}: {e}")

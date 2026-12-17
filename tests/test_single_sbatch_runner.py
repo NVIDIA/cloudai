@@ -632,7 +632,7 @@ def test_run_warns_once_that_telemetry_is_not_collected(
     with patch.object(SlurmSystem, "kill"), caplog.at_level(logging.WARNING):
         runner.run()
 
-    message = "Telemetry (nvidia_smi) is enabled, but single-sbatch mode does not sample in the job"
+    message = "Skipping telemetry (nvidia_smi) in single-sbatch mode"
     assert caplog.text.count(message) == (1 if enable else 0)
 
 

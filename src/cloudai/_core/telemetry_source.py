@@ -64,7 +64,9 @@ class TelemetrySource(ABC):
 
     def collect_after_job(self, nodes: list[str], start: datetime, end: datetime) -> None:  # noqa: B027
         """
-        Fetch the counters of a finished job into ``output_dir``; does nothing unless a source overrides it.
+        Fetch counters into ``output_dir`` before the runner resumes polling other jobs.
+
+        The runner logs exceptions and continues with the next source. Limit how long the hook can block.
 
         Args:
             nodes: Names of the nodes the job ran on.

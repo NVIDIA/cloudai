@@ -37,6 +37,9 @@ from .slurm_system import SlurmSystem
 class SingleSbatchRunner(SlurmRunner):
     """Slurm runner that puts all tests from a scenario into a single sbatch job."""
 
+    # One allocation covers several cases and has no per-case workload windows.
+    supports_telemetry = False
+
     def __init__(self, mode: str, system: System, test_scenario: TestScenario, output_path: Path) -> None:
         super().__init__(mode, system, test_scenario, output_path)
         self.system = cast(SlurmSystem, system)
@@ -201,8 +204,7 @@ class SingleSbatchRunner(SlurmRunner):
         enabled = sorted({name for tables in sources for name, config in tables.items() if config.enable})
         if enabled:
             logging.warning(
-                f"Telemetry ({', '.join(enabled)}) is enabled, but single-sbatch mode does not sample in the job: "
-                "live sources collect nothing."
+                f"Skipping telemetry ({', '.join(enabled)}) in single-sbatch mode. Run one job per case to collect it."
             )
 
     def run(self):
