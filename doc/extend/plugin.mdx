@@ -10,7 +10,7 @@ CloudAI can discover a package extension through the `cloudai.extensions` entry-
 example = "example_plugin.cloudai_plugin:setup"
 ```
 
-The setup function receives the `Registry` singleton and CloudAI's shared lazy-import registry. It runs after CloudAI's built-in registrations have completed.
+The setup function receives the `Registry` singleton and CloudAI's shared lazy-import registry. It runs after CloudAI's built-in registrations have completed. The CLI and public `cloudai.api` functions initialize the registry at runtime; importing CloudAI or an extension module does not run setup.
 
 ```python
 # example_plugin/cloudai_plugin.py
@@ -82,3 +82,15 @@ Replacing a registration discards its cached implementation, if any. Passing a c
 The `cloudai.agents` and `cloudai.reward_functions` discovery groups remain supported and feed the same registration methods. Choose either a dedicated entry point or plugin setup for each registration: duplicate names raise an error regardless of how they were discovered.
 
 Code calling `add_entrypoint_agent` or `add_entrypoint_reward_function` should now pass the same entry-point object to `add_agent` or `add_reward_function`, respectively.
+
+Applications using lower-level interfaces such as `Parser`, `Runner`, or `Registry` directly must initialize once before using registrations:
+
+```python
+import cloudai.registration
+
+cloudai.registration.register_all()
+```
+
+Call this from application startup, after module imports have completed. Repeated calls do nothing after successful initialization, so wrappers can initialize before adding their own registrations and then invoke the standard CLI or Python API. If initialization fails, correct the error and start a new process; initialization is not retried against a partially populated registry.
+
+Previously, importing `cloudai` populated the registry automatically. Programs relying on that behavior must add this explicit startup call. Plugin setup functions should register implementations without calling `register_all()` recursively.

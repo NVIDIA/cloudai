@@ -26,6 +26,15 @@ import click
 
 import cloudai.core
 import cloudai.handlers
+import cloudai.registration
+
+
+class _CloudAIGroup(click.Group):
+    """Initialize CloudAI before Click resolves commands and parses arguments."""
+
+    def main(self, *args, **kwargs):
+        cloudai.registration.register_all()
+        return super().main(*args, **kwargs)
 
 
 def register_signal_handlers(signal_handler: Callable) -> None:
@@ -185,7 +194,7 @@ single_sbatch_opt = click.option(
 )
 
 
-@click.group(name="CloudAI", context_settings={"help_option_names": ["-h", "--help"]})
+@click.group(name="CloudAI", cls=_CloudAIGroup, context_settings={"help_option_names": ["-h", "--help"]})
 @click.option("--log-file", default="debug.log", help="Log file path for storing verbose output.")
 @click.option("--log-level", default="INFO", help="Log level for standard output.")
 @click.version_option(prog_name="CloudAI")

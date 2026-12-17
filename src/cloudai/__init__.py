@@ -32,7 +32,3 @@ __all__ = [
     "TestRun",
     "TestScenario",
 ]
-
-from .registration import register_all
-
-register_all()

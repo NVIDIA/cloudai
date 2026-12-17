@@ -586,7 +586,11 @@ def test_lazy_entrypoint_agent_avoids_import_order_circular_import(tmp_path):
         [
             sys.executable,
             "-c",
-            "from external_pkg import agent_module; print(agent_module.CircularImportAgent.__name__)",
+            "from external_pkg import agent_module; "
+            "from cloudai.core import Registry; "
+            "from cloudai.registration import register_all; register_all(); "
+            "assert Registry().get_agent('circular_import_test_agent') is agent_module.CircularImportAgent; "
+            "print(agent_module.CircularImportAgent.__name__)",
         ],
         check=False,
         env=env,
@@ -598,18 +602,23 @@ def test_lazy_entrypoint_agent_avoids_import_order_circular_import(tmp_path):
     assert result.stdout.strip() == "CircularImportAgent"
 
 
-def test_unified_extension_can_import_cloudai_core_during_startup(tmp_path):
+@pytest.mark.parametrize(
+    "entrypoint", ["explicit", "cli", "validate_scenario", "run_experiment", "list_experiments", "get_experiment"]
+)
+def test_extensions_initialize_at_runtime_entrypoints(tmp_path, entrypoint):
     package_dir = tmp_path / "external_extension"
     package_dir.mkdir()
-    (package_dir / "__init__.py").write_text("")
+    (package_dir / "__init__.py").write_text("from .agent import CustomAgent\n")
+    (package_dir / "agent.py").write_text(
+        "from cloudai.core import GridSearchAgent\nclass CustomAgent(GridSearchAgent): pass\n"
+    )
     (package_dir / "plugin.py").write_text(
-        "import importlib.metadata\n"
-        "from cloudai.core import Registry\n"
+        "from external_extension import CustomAgent\n"
+        "calls = 0\n"
         "def setup(registry, *, lazy_imports):\n"
-        "    assert isinstance(registry, Registry)\n"
-        "    registry.add_agent('unified_circular_import_test', importlib.metadata.EntryPoint(\n"
-        "        name='unified_circular_import_test', value='external_extension.agent:Agent',\n"
-        "        group='cloudai.agents'))\n"
+        "    global calls\n"
+        "    calls += 1\n"
+        "    registry.update_agent('grid_search', CustomAgent)\n"
     )
     dist_info_dir = tmp_path / "external_extension-1.0.dist-info"
     dist_info_dir.mkdir()
@@ -621,21 +630,62 @@ def test_unified_extension_can_import_cloudai_core_during_startup(tmp_path):
     env = os.environ.copy()
     src_path = str((Path(__file__).resolve().parents[1] / "src").resolve())
     env["PYTHONPATH"] = os.pathsep.join([str(tmp_path), src_path, env.get("PYTHONPATH", "")])
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            "from cloudai.core import Registry; "
-            "assert Registry().has_agent('unified_circular_import_test'); print('ok')",
-        ],
-        check=False,
-        env=env,
-        text=True,
-        capture_output=True,
-    )
+    script = f"""
+import pathlib
+import sys
+import external_extension
+import cloudai.api
+import cloudai.cli
+import cloudai.core
+import cloudai.registration
 
+registry = cloudai.core.Registry()
+assert not registry.systems_map
+assert not registry.agent_names()
+assert "external_extension.plugin" not in sys.modules
+entrypoint = {entrypoint!r}
+if entrypoint == "explicit":
+    cloudai.registration.register_all()
+elif entrypoint == "cli":
+    from click.testing import CliRunner
+    result = CliRunner().invoke(cloudai.cli.main, ["--help"])
+    assert result.exit_code == 0, result.output
+else:
+    missing = pathlib.Path({str(tmp_path / "missing.toml")!r})
+    args = (missing,) if entrypoint == "list_experiments" else (missing, missing)
+    try:
+        getattr(cloudai.api, entrypoint)(*args)
+    except (OSError, cloudai.core.SystemConfigParsingError):
+        pass
+assert "standalone" in registry.systems_map
+assert registry.get_agent("grid_search") is external_extension.CustomAgent
+cloudai.registration.register_all()
+from external_extension import plugin
+assert plugin.calls == 1
+print("ok")
+"""
+    result = subprocess.run([sys.executable, "-c", script], check=False, env=env, text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
+
+
+def test_registration_failure_is_not_retried(monkeypatch):
+    monkeypatch.setattr(registration, "_registration_state", "new")
+    with patch.object(registration, "_register_builtins", side_effect=ValueError("broken")) as initialize:
+        with pytest.raises(ValueError, match="broken"):
+            registration.register_all()
+        with pytest.raises(RuntimeError, match="failed"):
+            registration.register_all()
+        initialize.assert_called_once_with()
+
+
+def test_recursive_registration_fails_clearly(monkeypatch):
+    monkeypatch.setattr(registration, "_registration_state", "new")
+    with (
+        patch.object(registration, "_register_builtins", side_effect=registration.register_all),
+        pytest.raises(RuntimeError, match="running"),
+    ):
+        registration.register_all()
 
 
 def test_entrypoint_reward_function_registration_is_lazy():
@@ -753,6 +803,7 @@ def test_lazy_entrypoint_reward_function_avoids_import_order_circular_import(tmp
             sys.executable,
             "-c",
             "from cloudai.core import Registry; "
+            "from cloudai.registration import register_all; register_all(); "
             "print(Registry().get_reward_function('circular_import_reward')([1, 2]))",
         ],
         check=False,

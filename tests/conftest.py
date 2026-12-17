@@ -22,6 +22,7 @@ import pytest
 import toml
 import yaml
 
+import cloudai.registration
 from cloudai.core import CommandGenStrategy, TestRun, TestScenario
 from cloudai.models.scenario import ReportConfig, TestRunDetails
 from cloudai.models.workload import CmdArgs, TestDefinition
@@ -32,6 +33,10 @@ from cloudai.systems.slurm import SlurmGroup, SlurmPartition, SlurmSystem
 from cloudai.systems.slurm.slurm_metadata import SlurmJobMetadata
 from cloudai.systems.standalone import StandaloneSystem
 from cloudai.workloads.nccl_test.nccl import NCCLCmdArgs, NCCLTestDefinition
+
+
+def pytest_configure() -> None:
+    cloudai.registration.register_all()
 
 
 @pytest.fixture(scope="session", autouse=True)
