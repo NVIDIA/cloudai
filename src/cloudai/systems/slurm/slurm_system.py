@@ -435,7 +435,7 @@ class SlurmSystem(System):
             return self._rest_client.is_job_completed(self._job_id(job), retry_threshold)
 
         retry_count = 0
-        command = f"sacct -j {job.id} --format=State --noheader"
+        command = f"sacct -j {job.id} --format=State%32 --noheader"
 
         while retry_count < retry_threshold:
             stdout, stderr = self.cmd_shell.execute(command).communicate()
@@ -453,14 +453,23 @@ class SlurmSystem(System):
                 logging.error(error_message)
                 raise RuntimeError(error_message)
 
-            job_states = stdout.strip().split()
-            if "RUNNING" in job_states:
-                return False
-
-            if any(state in ["COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "CANCELLED+"] for state in job_states):
-                return True
-
-            break
+            # sacct lists the allocation first. A finished step can precede final
+            # allocation cleanup, especially when one job runs several steps.
+            states = stdout.split()
+            terminal = {
+                "BOOT_FAIL",
+                "CANCELLED",
+                "CANCELLED+",
+                "COMPLETED",
+                "DEADLINE",
+                "FAILED",
+                "NODE_FAIL",
+                "OUT_OF_MEMORY",
+                "PREEMPTED",
+                "REVOKED",
+                "TIMEOUT",
+            }
+            return bool(states) and states[0] in terminal and "RUNNING" not in states
 
         if retry_count == retry_threshold:
             error_message = f"Failed to confirm job completion status after {retry_threshold} attempts."
