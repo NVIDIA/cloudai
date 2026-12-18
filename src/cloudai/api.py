@@ -71,6 +71,10 @@ def run_experiment(
     Configuration and setup errors raise exceptions. Workload failures are
     reflected in the returned experiment status.
 
+    mode must be "run" (the default) or "dry-run", which generates commands
+    without running workloads. Any other value raises ValueError naming the
+    invalid mode before configuration loading, results creation, or on_start.
+
     on_start receives the initial snapshot and a cancel() function before
     workload installation. cancel() requests termination of tracked jobs and
     prevents remaining tests, iterations, and DSE trials from starting. A job
@@ -88,6 +92,9 @@ def run_experiment(
     to the caller of cancel(). After execution ends, cancel() is a no-op,
     including after run_experiment() returns or raises.
     """
+    if mode not in ("run", "dry-run"):
+        raise ValueError(f"Invalid mode: {mode!r}. Expected 'run' or 'dry-run'.")
+
     parsed_system, tests, parsed_scenario = cloudai.handlers.load_experiment(
         scenario.expanduser().resolve(),
         system.expanduser().resolve(),
