@@ -76,3 +76,32 @@ ends, including after `run_experiment()` returns or raises, and cannot change sa
 | `list_experiments(system)` | `(experiment_id, result_directory)` pairs in the configured output directory. | Skips directories without `experiment.json`; a missing output directory returns an empty list. File contents are not parsed. |
 | `get_experiment(experiment_id, system)` | An `Experiment` loaded from the system output directory. | Invalid IDs and missing, unreadable, or malformed files raise `ValueError`. |
 | `get_experiment(Path(...), system)` | An `Experiment` loaded from a direct child of the system’s configured output directory. | The same file validation applies. |
+
+<Anchor id="data-hub-retrieval" />
+
+## Data Hub retrieval interfaces
+
+`cloudai.core` exports `SemanticRetrieval`, `RecordFetch`, `Record`, `SemanticRecord`,
+and `RetrievalError`. Implement the two independent interfaces to connect your own
+Data Hub backend. CloudAI does not supply a retrieval backend or configure credentials.
+
+- `SemanticRetrieval.search(query, *, limit=5, min_match_score=None)` returns a
+  `list[SemanticRecord]`, ranked by descending score. Each match has `id`,
+  `description`, and `match_score`.
+- `RecordFetch.fetch(ids)` returns a `list[Record]`. Each record currently has `id`
+  and `description`; `SemanticRecord` inherits these fields from `Record`.
+  Pass IDs from search results to fetch the corresponding stored records without
+  semantic ranking.
+
+IDs are opaque and must identify records unambiguously within the backend shared by
+search and fetch. Fetch returns each matching ID at most once, omits missing or
+inaccessible records, and does not guarantee order. An empty ID list returns an
+empty result. Neither interface provides pagination.
+
+Search scores use the provider's documented scale and are not confidence estimates.
+A supplied threshold includes scores at or above it; `None` applies no
+caller-specified threshold. Scores are comparable within one query and provider.
+
+Implementations raise `ValueError` for invalid inputs and `RetrievalError` for failed
+operations, including request-level access failures. An empty result indicates a
+successful operation with no matching records, not a provider failure.

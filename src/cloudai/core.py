@@ -22,6 +22,10 @@ from ._core.base_reporter import Reporter, case_name
 from ._core.base_runner import BaseRunner
 from ._core.base_system_parser import BaseSystemParser
 from ._core.command_gen_strategy import CommandGenStrategy
+from ._core.datahub.exceptions import RetrievalError
+from ._core.datahub.models import Record, SemanticRecord
+from ._core.datahub.record_fetch import RecordFetch
+from ._core.datahub.semantic_retrieval import SemanticRetrieval
 from ._core.exceptions import (
     JobFailureError,
     JobIdRetrievalError,
@@ -125,15 +129,20 @@ __all__ = [
     "Proposal",
     "PythonEnvironment",
     "PythonExecutable",
+    "Record",
+    "RecordFetch",
     "Registry",
     "ReportGenerationStrategy",
     "Reporter",
+    "RetrievalError",
     "RewardOverrides",
     "Runner",
     "S3ObjectStore",
     "S3UploadConfig",
     "S3UploadReporter",
     "S3UploadRequest",
+    "SemanticRecord",
+    "SemanticRetrieval",
     "StatusReporter",
     "StructuredObservationProducer",
     "System",
