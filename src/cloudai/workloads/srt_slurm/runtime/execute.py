@@ -49,6 +49,7 @@ class Comparison:
         if not self.job.isdecimal():
             raise ValueError("Expected a numeric Slurm allocation ID")
         self.cancelled = ""
+        self.cancel_file = Path.cwd() / f"cancel-{self.job}"
 
     def cancel(self, signum: int, frame: Any) -> None:
         self.cancelled = signal.Signals(signum).name
@@ -119,8 +120,8 @@ class Comparison:
         budget = inputs["seconds"]
         if int(os.environ["SLURM_JOB_END_TIME"]) - time.time() < budget + inputs["cleanup_seconds"]:
             raise RuntimeError("Insufficient allocation time for this execution")
-        if self.cancelled:
-            raise RuntimeError(self.cancelled)
+        if self.cancelled or self.cancel_file.exists():
+            raise RuntimeError(self.cancelled or "Allocation cancellation requested")
         job_dir = root / "srt_slurm_outputs" / self.job
         if job_dir.exists():
             raise ValueError("Refusing to reuse an existing SRT job directory")

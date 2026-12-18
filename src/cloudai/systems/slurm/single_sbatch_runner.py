@@ -229,12 +229,17 @@ class SingleSbatchRunner(SlurmRunner):
             )
 
     def shutdown(self) -> None:
+        if self._plan and self.jobs:
+            # A rejected scancel must still prevent admission of a later case.
+            try:
+                (self.scenario_root / f"cancel-{self.jobs[0].id}").touch()
+            except OSError:
+                logging.warning("Could not record cancellation for the batch host", exc_info=True)
         try:
             super().shutdown()
         except Exception as exc:
             if self._plan is None:
                 raise
-            # A failed cancellation does not release the allocation. Continue polling.
             self._cancel_error = exc
 
     def _wait_for_allocation(self, job: SlurmJob) -> None:
@@ -243,21 +248,16 @@ class SingleSbatchRunner(SlurmRunner):
         if self.shutting_down:
             self.shutdown()
         while self.jobs:
-            try:
-                finished = list(self.poll_jobs())
-            except (RuntimeError, OSError) as exc:
-                # poll_jobs also asks whether the job has started. A failed
-                # accounting query is not evidence that the allocation ended.
-                logging.warning("Cannot confirm Slurm allocation %s, retrying: %s", job.id, exc)
-                time.sleep(max(self.system.monitor_interval, 1))
-                continue
-            for _, result in finished:
+            for _, result in self.poll_jobs():
                 if self._cancel_error:
                     raise JobFailureError(tr.name, str(self._cancel_error)) from self._cancel_error
                 if not result.is_successful or self.shutting_down:
                     raise JobFailureError(tr.name, result.error_message or "Allocation cancelled")
             if self.jobs:
                 time.sleep(self.system.monitor_interval)
+                if self._cancel_error:
+                    self._cancel_error = None
+                    self.shutdown()
 
     def run(self):
         if self.shutting_down:

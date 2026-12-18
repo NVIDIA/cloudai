@@ -201,10 +201,12 @@ same options as `run` to inspect the scripts before submission.
   are `exclusive`, `no-requeue`, `cpus-per-task`, `mem`, `mem-per-cpu`, `constraint`,
   `qos`, `reservation` and `distribution`. Unset `SBATCH_*` environment variables
   before submission because they override script directives.
-- Set a finite `time_limit` covering startup, warmup and all measurements.
-  It must cover the SRT time limit. CloudAI adds `cleanup_timeout_seconds`
-  (default 120) per case and two minutes per allocation. Two 30-minute cases
-  request 66 minutes. Increase the cleanup allowance for longer drains.
+- Set a finite `time_limit` for the complete SRT sweep, including startup,
+  warmup, every measurement and normal teardown. It must cover the SRT time
+  limit. On timeout or cancellation, CloudAI sends TERM and waits up to
+  `cleanup_timeout_seconds` (default 120) before forcing termination.
+  CloudAI adds this allowance per case and two minutes per allocation.
+  Two 30-minute cases request 66 minutes.
 - Keep container reuse, early node release, host setup, log spooling and
   external reporting disabled. The only supported extra CLI flag is `no-preflight`.
 - Use distinct positive SA-Bench concurrencies. For a custom AgentX command,

@@ -192,6 +192,10 @@ def test_cancellation_error_waits_for_terminal_parent(slurm_system, runs, render
     scenario = TestScenario(name="comparison", test_runs=runs)
     runner = SingleSbatchRunner("run", slurm_system, scenario, slurm_system.output_path)
 
+    scancel = Mock(returncode=1)
+    scancel.communicate.return_value = ("", "permission denied")
+    slurm_system.cmd_shell.execute = Mock(return_value=scancel)
+
     def completed(job):
         assert runner.jobs == [job]
         if not runner.shutting_down:
@@ -203,14 +207,33 @@ def test_cancellation_error_waits_for_terminal_parent(slurm_system, runs, render
         patch.object(SlurmSystem, "submit_sbatch", return_value=123),
         patch.object(SlurmSystem, "is_job_completed", side_effect=completed) as poll,
         patch.object(SlurmSystem, "is_job_running", return_value=False),
-        patch.object(SlurmSystem, "kill", side_effect=RuntimeError("scancel failed")),
         patch.object(runner, "on_job_completion"),
         patch("time.sleep"),
         pytest.raises(JobFailureError, match="scancel failed"),
     ):
         runner.run()
+    assert slurm_system.cmd_shell.execute.call_count == 2
+    slurm_system.cmd_shell.execute.assert_called_with("scancel 123")
     assert poll.call_count == 2
     assert not runner.jobs
+    assert (runner.scenario_root / "cancel-123").is_file()
+
+
+def test_query_errors_retry_but_completion_errors_propagate(slurm_system, runs, render):
+    scenario = TestScenario(name="comparison", test_runs=runs)
+    runner = SingleSbatchRunner("run", slurm_system, scenario, slurm_system.output_path)
+    process = Mock(returncode=0)
+    process.communicate.side_effect = [RuntimeError("sacct"), UnicodeError("invalid diagnostic"), ("COMPLETED", "")]
+    slurm_system.cmd_shell.execute = Mock(return_value=process)
+    with (
+        patch.object(SlurmSystem, "submit_sbatch", return_value=123),
+        patch.object(runner, "on_job_completion", side_effect=OSError("disk full")) as complete,
+        patch("time.sleep"),
+        pytest.raises(OSError, match="disk full"),
+    ):
+        runner.run()
+    assert process.communicate.call_count == 3
+    complete.assert_called_once()
 
 
 def _record(tr, state):
@@ -258,8 +281,7 @@ def test_one_parent_reports_each_outcome_and_propagates_failure(slurm_system, ru
         patch("cloudai.handlers._ensure_installation"),
         patch("cloudai.handlers.generate_reports"),
         patch.object(SlurmSystem, "submit_sbatch", side_effect=submit) as sbatch,
-        patch.object(SlurmSystem, "is_job_completed", side_effect=[RuntimeError("sacct"), False, True]),
-        patch.object(SlurmSystem, "is_job_running", side_effect=RuntimeError("running status")),
+        patch.object(SlurmSystem, "is_job_completed", return_value=True),
         patch("time.sleep"),
         patch.object(
             runner.runner,

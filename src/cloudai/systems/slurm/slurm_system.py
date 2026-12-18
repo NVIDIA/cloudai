@@ -360,6 +360,21 @@ class SlurmSystem(System):
         if missing_options:
             raise EnvironmentError(f"Required srun options missing: {', '.join(missing_options)}")
 
+    def _allocation_state(self, job: SlurmJob) -> str | None:
+        """Query only the parent. A missing state keeps the allocation tracked until the next poll."""
+        command = f"sacct -j {self._job_id(job)} --format=State%32 --allocations --noheader"
+        try:
+            process = self.cmd_shell.execute(command)
+            stdout, stderr = process.communicate()
+            if process.returncode or not stdout.strip():
+                raise RuntimeError(stderr or f"sacct exited with status {process.returncode}")
+        except (RuntimeError, OSError, UnicodeError) as exc:
+            logging.warning("Cannot confirm Slurm allocation %s, retrying: %s", job.id, exc)
+            return None
+        # Resizes leave historical records with the same job ID in either order.
+        states = (line.split()[0] for line in stdout.splitlines() if line.strip())
+        return next((state for state in states if state != "RESIZING"), None)
+
     def is_job_running(self, job: BaseJob, retry_threshold: int = 3) -> bool:
         """
         Determine if a specified Slurm job is currently running by checking its presence and state in the job queue.
@@ -378,6 +393,8 @@ class SlurmSystem(System):
             RuntimeError: If an error occurs that prevents determination of the job's running status, or if the status
                         cannot be determined after the specified number of retries.
         """
+        if isinstance(job, SlurmJob) and job.monitor_allocation:
+            return self._allocation_state(job) == "RUNNING"
         if self.uses_slurm_api:
             return self._rest_client.get_job_state(self._job_id(job), retry_threshold) == "RUNNING"
 
@@ -431,13 +448,24 @@ class SlurmSystem(System):
         Raises:
             RuntimeError: If unable to determine job status after retries, or if a non-retryable error is encountered.
         """
+        if isinstance(job, SlurmJob) and job.monitor_allocation:
+            return self._allocation_state(job) in {
+                "BOOT_FAIL",
+                "CANCELLED",
+                "COMPLETED",
+                "DEADLINE",
+                "FAILED",
+                "NODE_FAIL",
+                "OUT_OF_MEMORY",
+                "PREEMPTED",
+                "REVOKED",
+                "TIMEOUT",
+            }
         if self.uses_slurm_api:
             return self._rest_client.is_job_completed(self._job_id(job), retry_threshold)
 
         retry_count = 0
-        allocation = isinstance(job, SlurmJob) and job.monitor_allocation
-        fields = "State%32 --allocations" if allocation else "State"
-        command = f"sacct -j {job.id} --format={fields} --noheader"
+        command = f"sacct -j {job.id} --format=State --noheader"
 
         while retry_count < retry_threshold:
             stdout, stderr = self.cmd_shell.execute(command).communicate()
@@ -454,22 +482,6 @@ class SlurmSystem(System):
                 error_message = f"Error checking job status: {stderr}"
                 logging.error(error_message)
                 raise RuntimeError(error_message)
-
-            if allocation:
-                # --allocations omits steps. A resize leaves a historical row for the same ID.
-                states = [line.split()[0] for line in stdout.splitlines() if line.strip()]
-                return bool(states) and states[-1] in {
-                    "BOOT_FAIL",
-                    "CANCELLED",
-                    "COMPLETED",
-                    "DEADLINE",
-                    "FAILED",
-                    "NODE_FAIL",
-                    "OUT_OF_MEMORY",
-                    "PREEMPTED",
-                    "REVOKED",
-                    "TIMEOUT",
-                }
 
             job_states = stdout.strip().split()
             if "RUNNING" in job_states:
@@ -525,6 +537,12 @@ class SlurmSystem(System):
         Args:
             job (BaseJob): The job to be terminated.
         """
+        if isinstance(job, SlurmJob) and job.monitor_allocation and job.id:
+            process = self.cmd_shell.execute(f"scancel {self._job_id(job)}")
+            _, stderr = process.communicate()
+            if process.returncode:
+                raise RuntimeError(f"scancel failed for allocation {job.id}: {stderr}")
+            return
         self.scancel(self._job_id(job))
 
     @classmethod
