@@ -30,6 +30,19 @@ Per-test reports are linked to a particular workload type (e.g. `NcclTest`). All
 
 To list all available reports, users can use `cloudai list-reports`. Use verbose output to also print report configurations.
 
+When `agent = "grid_search"` sweeps a single numeric parameter, open `<scenario>-dse-report.html` to see
+each recorded `agent_metrics` value plotted against that parameter. For example, a message-size sweep can
+show bandwidth and latency separately even when only bandwidth determines the reward.
+Each iteration has its own plots. A missing reward does not hide a valid measurement. If no successful
+trial has a finite reward, the report selects no winner. Any existing best-config TOML is from an earlier export.
+Failed trials can appear in the reward chart but cannot win.
+
+Use `generate-report` to rebuild plots from saved results. If any iteration has a reportable summary,
+the new HTML replaces the old report. Save a copy first if you need figures from timing files you plan
+to remove. If no iteration can be shown, for example because all trajectories are missing, the previous
+HTML stays in place. A trial can still qualify for a best-config TOML without timing or a plottable grid,
+so an older HTML report may show a different winner. Check the current trajectory before using an export.
+
 <Anchor id="unified-experiment-output" />
 
 ## Unified Experiment Output
