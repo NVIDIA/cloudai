@@ -16,13 +16,19 @@
 
 import json
 import shlex
+import shutil
+import subprocess
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, cast
 
 import yaml
 
+from cloudai.core import TestRun
 from cloudai.systems.slurm import SlurmCommandGenStrategy
+from cloudai.systems.slurm.slurm_command_gen_strategy import SingleSbatchPlan
 
+from .shared import Render, batch_plan
 from .srt_slurm import SRTSlurmTestDefinition
 
 
@@ -84,6 +90,104 @@ class SRTSlurmCommandGenStrategy(SlurmCommandGenStrategy):
             overrides = []
         return recipe, overrides
 
+    def _environment(self, cluster_config: Path) -> list[str]:
+        return [
+            "# Configure submission environment",
+            *[f"export {key}={shlex.quote(str(value))}" for key, value in self.final_env_vars.items()],
+            f"export SRTSLURM_CONFIG={shlex.quote(str(cluster_config))}",
+            f"export CLOUDAI_INSTALL_FOLDER={shlex.quote(str(self.system.install_path.absolute()))}",
+            *(["export AGENTIC_OUTPUT_DIR=/logs/agentic"] if self.tdef.cmd_args.result_format == "agentx" else []),
+            "",
+            "# Prevent login-node Python environments from leaking into compute jobs.",
+            "# A: uv searches PATH after VIRTUAL_ENV. Remove every virtualenv-backed",
+            "# PATH entry so it cannot select an incompatible login-node python/python3.",
+            'IFS=: read -r -a SRT_PATH_PARTS <<< "$PATH"',
+            "SRT_CLEAN_PATH=()",
+            'for SRT_PATH_PART in "${SRT_PATH_PARTS[@]}"; do',
+            '    if [[ ! -f "$SRT_PATH_PART/../pyvenv.cfg" ]]; then',
+            '        SRT_CLEAN_PATH+=("$SRT_PATH_PART")',
+            "    fi",
+            "done",
+            'export PATH="$(IFS=:; printf \'%s\' "${SRT_CLEAN_PATH[*]}")"',
+            "# B: uv prioritizes the active environment. Unset VIRTUAL_ENV so it cannot",
+            "# inspect or execute CloudAI's login-node interpreter on a compute node.",
+            "unset VIRTUAL_ENV",
+            "",
+        ]
+
+    def prepare_single_sbatch(self, runs: Iterable[TestRun], root: Path) -> SingleSbatchPlan:
+        runs = list(runs)
+        if self.system.uses_slurm_api or not runs:
+            raise ValueError("Shared SRT execution requires Slurm CLI and at least one concrete run")
+        for tr in runs:
+            if not isinstance(tr.test, SRTSlurmTestDefinition) or tr.test.cmd_args.execution_mode != "render":
+                raise ValueError("SRTSlurm single-sbatch requires execution_mode='render' on every case")
+            if tr.dependencies or tr.iterations != 1 or tr.pre_test or tr.post_test or tr.extra_srun_args:
+                raise ValueError("Shared SRT requires one iteration without dependencies, hooks or extra_srun_args")
+            if tr.nodes or tr.exclude_nodes or tr.pin_nodes or not tr.time_limit:
+                raise ValueError("Set num_nodes and a finite time_limit and let Slurm choose the shared nodes")
+            if tr.test.extra_cmd_args not in ({}, {"no-preflight": ""}, {"no_preflight": ""}):
+                raise ValueError("Shared render only supports the --no-preflight extra flag")
+        if len({tr.output_path for tr in runs}) != len(runs):
+            raise ValueError("SRT runs need distinct output directories")
+        prepared = [type(self)(self.system, tr)._render() for tr in runs]
+        return batch_plan(root, runs, prepared)
+
+    def _render(self) -> tuple[list[str], dict, int]:
+        paths = self._paths()
+        args = self.tdef.cmd_args
+        source = self.tdef.srtctl.git_repo
+        repo = (source.installed_path or self.system.install_path / source.repo_name).resolve()
+        root = self.test_run.output_path.absolute()
+        folder = root / "srt_render"
+        folder.mkdir()
+        shutil.copyfile(paths["recipe"], folder / "source.yaml")
+        paths["recipe"] = folder / "source.yaml"
+        recipe, overrides = self._prepare_recipe(paths)
+        cluster = self._load_recipe(args.cluster_config.expanduser())
+        if "srtctl_root" in cluster and Path(cluster["srtctl_root"]).resolve() != repo:
+            raise ValueError("srtctl_root must point to the installed SRT checkout")
+        cluster["srtctl_root"] = str(repo)
+        snapshot = folder / "cluster.yaml"
+        snapshot.write_text(yaml.safe_dump(cluster, sort_keys=False))
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+        if revision != source.commit:
+            raise ValueError("Shared SRT execution requires a full commit SHA matching the installed checkout")
+        subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "src", "pyproject.toml"], cwd=repo, check=True)
+        prefix = [
+            "#!/usr/bin/env bash",
+            "set -euo pipefail",
+            *self._environment(snapshot),
+            "unset SRTCTL_JOB_ID SRTCTL_SETUP_SCRIPT",
+            f"cd {shlex.quote(str(repo))}",
+        ]
+        command = shlex.join(
+            [
+                str(self.tdef.srtctl_path),
+                "render",
+                "--shared-allocation",
+                "-f",
+                str(recipe),
+                "--to",
+                str(folder),
+                "-o",
+                str(paths["nested_outputs"]),
+                *overrides,
+                *self._extra_cmd_arg_parts(),
+            ]
+        )
+        with paths["run_log"].open("w") as log:
+            process = subprocess.run(
+                ["bash", "-c", "\n".join([*prefix, "exec " + command])], stdout=log, stderr=subprocess.STDOUT
+            )
+        if process.returncode:
+            raise ValueError(f"srtctl render --shared-allocation failed. Check the SRT pin and {paths['run_log']}")
+        manifest = Render.model_validate_json((folder / "render.json").read_bytes())
+        paths["run_script"].write_text("\n".join([*prefix, "exec bash " + shlex.quote(manifest.script), ""]))
+        prepared = manifest.prepare(self.system, self.test_run, repo, revision)
+        super().store_test_run()
+        return prepared
+
     def write_run_script(self) -> None:
         paths = self._paths()
         repo = self.tdef.srtctl.git_repo
@@ -108,27 +212,7 @@ class SRTSlurmCommandGenStrategy(SlurmCommandGenStrategy):
                 "#!/usr/bin/env bash",
                 "set -euo pipefail",
                 "",
-                "# Configure submission environment",
-                *[f"export {key}={shlex.quote(str(value))}" for key, value in self.final_env_vars.items()],
-                f"export SRTSLURM_CONFIG={shlex.quote(str(cluster_config))}",
-                f"export CLOUDAI_INSTALL_FOLDER={shlex.quote(str(self.system.install_path.absolute()))}",
-                *(["export AGENTIC_OUTPUT_DIR=/logs/agentic"] if self.tdef.cmd_args.result_format == "agentx" else []),
-                "",
-                "# Prevent login-node Python environments from leaking into compute jobs.",
-                "# A: uv searches PATH after VIRTUAL_ENV. Remove every virtualenv-backed",
-                "# PATH entry so it cannot select an incompatible login-node python/python3.",
-                'IFS=: read -r -a SRT_PATH_PARTS <<< "$PATH"',
-                "SRT_CLEAN_PATH=()",
-                'for SRT_PATH_PART in "${SRT_PATH_PARTS[@]}"; do',
-                '    if [[ ! -f "$SRT_PATH_PART/../pyvenv.cfg" ]]; then',
-                '        SRT_CLEAN_PATH+=("$SRT_PATH_PART")',
-                "    fi",
-                "done",
-                'export PATH="$(IFS=:; printf \'%s\' "${SRT_CLEAN_PATH[*]}")"',
-                "# B: uv prioritizes the active environment. Unset VIRTUAL_ENV so it cannot",
-                "# inspect or execute CloudAI's login-node interpreter on a compute node.",
-                "unset VIRTUAL_ENV",
-                "",
+                *self._environment(cluster_config),
                 "# Submit the recipe",
                 f"mkdir -p {shlex.quote(str(paths['nested_outputs']))}",
                 "# Clear the old result lookup ID in case this wrapper is manually rerun and submission fails.",
@@ -190,6 +274,8 @@ class SRTSlurmCommandGenStrategy(SlurmCommandGenStrategy):
         super().store_test_run()
 
     def gen_exec_command(self) -> str:
+        if self.tdef.cmd_args.execution_mode == "render":
+            raise ValueError("SRT execution_mode='render' requires --single-sbatch")
         self.test_run.output_path.mkdir(parents=True, exist_ok=True)
         self._load_recipe(self._paths()["recipe"])
         if not self.tdef.cmd_args.cluster_config.expanduser().is_file():

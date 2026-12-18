@@ -31,6 +31,9 @@ class SRTSlurmCmdArgs(CmdArgs):
 
     recipe_path: Path
     cluster_config: Path
+    execution_mode: Literal["apply", "render"] = "apply"
+    # A custom AgentX command owns its concurrency loop, outside the SRT schema.
+    agentx_concurrencies: list[int] | None = None
     result_format: Literal["sa-bench", "agentx"] = "sa-bench"
     # native passes typed --set arguments to srtctl; render writes a per-trial
     # recipe copy for older CLIs without --set, replacing existing keys only.
@@ -42,6 +45,8 @@ class SRTSlurmCmdArgs(CmdArgs):
             "cmd_args.recipe_path",
             "cmd_args.cluster_config",
             "cmd_args.result_format",
+            "cmd_args.execution_mode",
+            "cmd_args.agentx_concurrencies",
             "cmd_args.recipe_override_mode",
         ]
 
