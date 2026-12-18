@@ -147,6 +147,9 @@ class EPV2Results(BaseModel):
                 require_measurements(event_results.get(name, {}), ("avg_us", "min_us", "max_us"))
             if perf["events"]["pair"]["avg_us"] > 0:
                 require_measurements(perf, ("pair_payload_gbps", "remote_payload_gbps"))
+        for name in ("pair_payload_gbps", "remote_payload_gbps"):
+            if name in perf:
+                require_measurements(perf, (name,))
         if kernels or "kineto" in perf:
             require_measurements(perf.get("kineto", {}), ("dispatch_us", "copy_us", "combine_us", "reduce_us"))
 

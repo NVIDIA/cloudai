@@ -88,6 +88,21 @@ def test_selected_phase_requires_both_timings(epv2_run, epv2_data, write_epv2, s
     assert not epv2_run.test.was_run_successful(epv2_run).is_successful
 
 
+@pytest.mark.parametrize("bandwidth", ["pair_payload_gbps", "remote_payload_gbps"])
+@pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
+def test_present_bandwidth_without_positive_timing(epv2_run, epv2_data, write_epv2, bandwidth, value):
+    perf = {"events": {name: {"avg_us": 0.0, "min_us": 0.0, "max_us": 0.0} for name in ("dispatch", "combine", "pair")}}
+    epv2_data["ranks"][0]["phases"][0]["performance"] = perf
+    write_epv2()
+    assert epv2_run.test.was_run_successful(epv2_run).is_successful
+    perf[bandwidth] = value
+    write_epv2()
+    assert epv2_run.test.was_run_successful(epv2_run).is_successful == (value == 0.0)
+    perf.pop("events")
+    write_epv2()
+    assert epv2_run.test.was_run_successful(epv2_run).is_successful == (value == 0.0)
+
+
 def test_phase_rank_mode_rows(epv2_data):
     rows = EPV2Results.model_validate(epv2_data).rows()
     assert len(rows) == 12
