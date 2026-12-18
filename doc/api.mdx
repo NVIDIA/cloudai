@@ -89,7 +89,8 @@ Data Hub backend. CloudAI does not supply a retrieval backend or configure crede
   `list[SemanticRecord]`, ranked by descending score. Each match has `id`,
   `description`, and `match_score`.
 - `RecordFetch.fetch(ids)` returns a `list[Record]`. Each record currently has `id`
-  and `description`; `SemanticRecord` inherits these fields from `Record`.
+  and `description`. `Record` and `SemanticRecord` are independent models so fetched
+  records can gain additional fields without changing search matches.
   Pass IDs from search results to fetch the corresponding stored records without
   semantic ranking.
 

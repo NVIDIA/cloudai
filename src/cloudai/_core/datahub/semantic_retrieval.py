@@ -28,7 +28,7 @@ class SemanticRetrieval(ABC):
         query: str,
         *,
         limit: int = 5,
-        min_match_score: float | None = None,
+        min_match_score: float | None = None,  # noqa: F841, RUF100 - Vulture: abstract parameter
     ) -> list[SemanticRecord]:
         """
         Return up to limit matches in descending match_score order.
@@ -43,5 +43,4 @@ class SemanticRetrieval(ABC):
                 is invalid for the provider's score scale.
             RetrievalError: The provider could not complete the search.
         """
-        del query, limit, min_match_score
         raise NotImplementedError

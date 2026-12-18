@@ -26,7 +26,9 @@ class Record:
 
 
 @dataclass
-class SemanticRecord(Record):
+class SemanticRecord:
     """A search match whose score measures relevance, not confidence."""
 
+    id: str
+    description: str
     match_score: float

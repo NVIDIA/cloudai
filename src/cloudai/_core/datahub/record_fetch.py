@@ -23,7 +23,7 @@ class RecordFetch(ABC):
     """Fetch stored records by ID without semantic ranking."""
 
     @abstractmethod
-    def fetch(self, ids: list[str]) -> list[Record]:
+    def fetch(self, ids: list[str]) -> list[Record]:  # noqa: F841, RUF100 - Vulture: abstract parameter
         """
         Return accessible records for the requested IDs, at most once per ID.
 
@@ -35,5 +35,4 @@ class RecordFetch(ABC):
             ValueError: An ID is empty or the request exceeds provider limits.
             RetrievalError: The provider could not complete the fetch.
         """
-        del ids
         raise NotImplementedError
