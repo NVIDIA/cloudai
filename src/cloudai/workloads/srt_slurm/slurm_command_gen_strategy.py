@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -138,6 +139,10 @@ class SRTSlurmCommandGenStrategy(SlurmCommandGenStrategy):
         args = self.tdef.cmd_args
         source = self.tdef.srtctl.git_repo
         repo = (source.installed_path or self.system.install_path / source.repo_name).resolve()
+        if not (repo / ".git").exists() or not os.access(self.tdef.srtctl_path, os.X_OK):
+            raise ValueError(f"Run cloudai install before shared render. Expected {repo} and {self.tdef.srtctl_path}")
+        if paths["job_id"].exists():
+            raise ValueError("Shared SRT execution requires a fresh trial directory")
         root = self.test_run.output_path.absolute()
         folder = root / "srt_render"
         folder.mkdir()

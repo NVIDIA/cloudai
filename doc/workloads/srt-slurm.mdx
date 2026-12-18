@@ -188,7 +188,10 @@ cluster file and model path first. For repeatable comparisons, use immutable
 images and weights. Pin the SRT checkout by full commit SHA to a revision that supports
 `srtctl render --shared-allocation` with schema 2 and a schema 1 launch plan.
 The batch host needs Git, Slurm CLI and Python 3.9 or newer at `/usr/bin/python3`.
-Use `cloudai dry-run` with the same options to inspect the scripts before submission.
+Shared dry runs execute the installed renderer. On a new system, run
+`cloudai install` with the same system and scenario paths first. Installation
+can request a separate setup allocation. Then use `cloudai dry-run` with the
+same options as `run` to inspect the scripts before submission.
 
 - Use ordered cases or a serial `grid_search` with one iteration. Omit dependencies,
   node lists, pinning, hooks and extra step arguments. CloudAI skips telemetry.
@@ -196,10 +199,12 @@ Use `cloudai dry-run` with the same options to inspect the scripts before submis
   CloudAI supplies the parent partition and account. All cases must agree on
   resource requirements and role placement. Supported additional directives
   are `exclusive`, `no-requeue`, `cpus-per-task`, `mem`, `mem-per-cpu`, `constraint`,
-  `qos`, `reservation` and `distribution`. Conflicts stop preparation.
-- Set a finite `time_limit` for each case. Include startup, warmup, every
-  measurement and a 45-second cleanup reserve. CloudAI adds two minutes to
-  the sum of these limits. Two 30-minute cases request 62 minutes.
+  `qos`, `reservation` and `distribution`. Unset `SBATCH_*` environment variables
+  before submission because they override script directives.
+- Set a finite `time_limit` covering startup, warmup and all measurements.
+  It must cover the SRT time limit. CloudAI adds `cleanup_timeout_seconds`
+  (default 120) per case and two minutes per allocation. Two 30-minute cases
+  request 66 minutes. Increase the cleanup allowance for longer drains.
 - Keep container reuse, early node release, host setup, log spooling and
   external reporting disabled. The only supported extra CLI flag is `no-preflight`.
 - Use distinct positive SA-Bench concurrencies. For a custom AgentX command,
@@ -209,7 +214,8 @@ Use `cloudai dry-run` with the same options to inspect the scripts before submis
 Each trial retains its recipe, cluster snapshot, launch plan and input hashes in
 `srt_render/`. Check `stdout.txt`, `stderr.txt` and `srt_execution.json` for
 execution times, exit status and cleanup. Each trial uses the same parent ID
-under its own `srt_slurm_outputs/<job_id>/` directory.
+under its own `srt_slurm_outputs/<job_id>/` directory. CloudAI publishes
+`srt_job_id.txt` for report lookup only after the trial passes validation.
 
 CloudAI stops the comparison on an unsuccessful exit, unconfirmed cleanup,
 incomplete results or insufficient remaining time. Unstarted cases have no

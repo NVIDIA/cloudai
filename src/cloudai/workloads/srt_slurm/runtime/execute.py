@@ -80,6 +80,9 @@ class Comparison:
             temp = root / "srt_execution.tmp"
             temp.write_text(json.dumps(receipt, indent=2))
             temp.replace(root / "srt_execution.json")
+            if receipt["state"] == "completed":
+                # Legacy readers only check the lookup ID. Never expose partial rows through it.
+                (root / "srt_job_id.txt").write_text(self.job + "\n")
             if receipt["error"]:
                 blocked = "Not started because an earlier execution failed"
         return int(bool(blocked or self.cancelled))
@@ -98,11 +101,11 @@ class Comparison:
         )
 
     @staticmethod
-    def _terminate(child: subprocess.Popen) -> None:
+    def _terminate(child: subprocess.Popen, timeout: int) -> None:
         # Bash forwards TERM once the orchestrator has started.
         child.terminate()
         try:
-            child.wait(timeout=30)
+            child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
@@ -114,15 +117,14 @@ class Comparison:
     def _run_arm(self, root: Path, inputs: dict[str, Any], receipt: dict[str, Any]) -> None:
         self._verify_inputs(root, inputs)
         budget = inputs["seconds"]
-        if int(os.environ["SLURM_JOB_END_TIME"]) - time.time() < budget:
+        if int(os.environ["SLURM_JOB_END_TIME"]) - time.time() < budget + inputs["cleanup_seconds"]:
             raise RuntimeError("Insufficient allocation time for this execution")
         if self.cancelled:
             raise RuntimeError(self.cancelled)
-        (root / "srt_job_id.txt").write_text(self.job + "\n")
         job_dir = root / "srt_slurm_outputs" / self.job
         if job_dir.exists():
             raise ValueError("Refusing to reuse an existing SRT job directory")
-        deadline = time.monotonic() + budget - 45
+        deadline = time.monotonic() + budget
         with (root / "stdout.txt").open("w") as out, (root / "stderr.txt").open("w") as err:
             receipt["start"] = _now()
             with subprocess.Popen(
@@ -131,7 +133,7 @@ class Comparison:
                 while child.poll() is None:
                     if self.cancelled or time.monotonic() >= deadline:
                         receipt["error"] = self.cancelled or "SRT execution deadline exceeded"
-                        self._terminate(child)
+                        self._terminate(child, inputs["cleanup_seconds"])
                         break
                     time.sleep(0.25)
                 receipt["exit_code"] = child.returncode

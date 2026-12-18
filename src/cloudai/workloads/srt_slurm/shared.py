@@ -48,6 +48,24 @@ class Allocation(BaseModel):
     segment: bool
     directives: dict[str, str]
 
+    def time_seconds(self) -> int:
+        """Slurm accepts minutes, minutes:seconds, hours:minutes:seconds and days-hours[:minutes[:seconds]]."""
+        if self.time_limit is None:
+            return 0
+        if not re.fullmatch(r"(?:\d+-)?\d+(?::\d+){0,2}", self.time_limit):
+            raise ValueError(f"Invalid Slurm time limit: {self.time_limit}")
+        days, dash, time = self.time_limit.rpartition("-")
+        parts = time.split(":")
+        if dash:
+            parts.extend(["0"] * (3 - len(parts)))
+        elif len(parts) == 1:
+            parts.append("0")
+        seconds = int(days) * 86400 if dash else 0
+        seconds += sum(int(field) * 60**index for index, field in enumerate(reversed(parts)))
+        if seconds == 0:
+            raise ValueError("Shared SRT requires a finite Slurm time limit")
+        return seconds
+
     def _extra_directives(self, system: SlurmSystem) -> dict[str, str]:
         args = dict(self.directives)
         if self.exclusive:
@@ -147,10 +165,9 @@ class Render(BaseModel):
         if not expected or min(expected) < 1 or len(set(expected)) != len(expected):
             raise ValueError("Provide distinct positive benchmark.concurrencies or agentx_concurrencies")
         seconds = int(parse_time_limit(tr.time_limit or "").total_seconds())
-        if seconds <= 45 or (
-            self.allocation.time_limit and seconds < parse_time_limit(self.allocation.time_limit).total_seconds()
-        ):
-            raise ValueError("Each time_limit must cover the SRT time limit and exceed the 45s cleanup reserve")
+        if seconds <= 0 or seconds < self.allocation.time_seconds():
+            raise ValueError("Each time_limit must be positive and cover the SRT time limit")
+        cleanup = tdef.cmd_args.cleanup_timeout_seconds
         files = [
             folder / name
             for name in (
@@ -165,6 +182,7 @@ class Render(BaseModel):
         inputs = {
             "identity": {"case": tr.name, "iteration": tr.current_iteration, "step": tr.step},
             "seconds": seconds,
+            "cleanup_seconds": cleanup,
             "expected": sorted(expected),
             "format": tdef.cmd_args.result_format,
             "resources": resources,
@@ -181,7 +199,7 @@ class Render(BaseModel):
             "resources": resources,
             "processes": plan.processes,
         }
-        return self.allocation.headers(system, tr.nnodes), shape, seconds
+        return self.allocation.headers(system, tr.nnodes), shape, seconds + cleanup
 
 
 def _result(tr: TestRun, job_id: str) -> tuple[JobStatusResult, datetime.datetime | None, datetime.datetime | None]:
@@ -192,10 +210,10 @@ def _result(tr: TestRun, job_id: str) -> tuple[JobStatusResult, datetime.datetim
             return JobStatusResult(False, receipt["error"] or "Not started"), None, None
         start = datetime.datetime.fromisoformat(receipt["start"])
         finish = datetime.datetime.fromisoformat(receipt["finish"])
-        if (tr.output_path / "srt_job_id.txt").read_text().strip() != job_id:
-            return JobStatusResult(False, "Mismatched SRT parent job ID"), start, finish
         if receipt["state"] != "completed":
             return JobStatusResult(False, receipt["error"] or "SRT execution failed"), start, finish
+        if (tr.output_path / "srt_job_id.txt").read_text().strip() != job_id:
+            return JobStatusResult(False, "Mismatched SRT parent job ID"), start, finish
         checked_results(tr.output_path, job_id)
         return JobStatusResult(True), start, finish
     except (OSError, ValueError) as exc:

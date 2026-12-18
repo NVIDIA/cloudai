@@ -58,7 +58,13 @@ def allocation():
 
 
 @pytest.fixture
-def render(monkeypatch, allocation, slurm_system):
+def render(monkeypatch, allocation, slurm_system, runs):
+    repo = slurm_system.install_path / runs[0].test.srtctl.git_repo.repo_name
+    (repo / ".git").mkdir(parents=True)
+    binary = runs[0].test.srtctl_path
+    binary.parent.mkdir(parents=True)
+    binary.touch(mode=0o755)
+
     def prepare(command, **kwargs):
         if command[0] == "git":
             return Mock(returncode=0, stdout="1" * 40)
@@ -98,7 +104,7 @@ def test_prepares_once_before_headers_and_reuses_concrete_steps(runs, slurm_syst
     runner = SingleSbatchRunner("dry-run", slurm_system, scenario, slurm_system.output_path)
     script = runner.gen_sbatch_content()
     assert runner.gen_sbatch_content() == script
-    assert "#SBATCH --time=00:22:00" in script
+    assert "#SBATCH --time=00:26:00" in script
     assert "#SBATCH --mem=0" in script
     assert "#SBATCH --exclusive" in script
     assert "srun " not in script and "sbatch " not in script
@@ -125,6 +131,27 @@ def test_prepares_once_before_headers_and_reuses_concrete_steps(runs, slurm_syst
 def test_reject_conflicts(slurm_system, allocation, key, value):
     with pytest.raises(ValueError):
         Allocation(**{**allocation, key: value}).headers(slurm_system, 1)
+
+
+@pytest.mark.parametrize("limit,seconds", [("10", 600), ("10:00", 600), ("1-02", 93600), ("1-02:30", 95400)])
+def test_slurm_duration_is_independent_of_cloudai_time_syntax(allocation, limit, seconds):
+    assert Allocation(**{**allocation, "time_limit": limit}).time_seconds() == seconds
+
+
+def test_shared_dry_run_requires_installed_checkout(runs, slurm_system):
+    scenario = TestScenario(name="comparison", test_runs=runs)
+    runner = SingleSbatchRunner("dry-run", slurm_system, scenario, slurm_system.output_path)
+    with pytest.raises(ValueError, match="cloudai install"):
+        runner.run()
+
+
+def test_reject_scheduler_overrides(runs, render, slurm_system, monkeypatch):
+    scenario = TestScenario(name="comparison", test_runs=runs)
+    runner = SingleSbatchRunner("run", slurm_system, scenario, slurm_system.output_path)
+    monkeypatch.setenv("SBATCH_PARTITION", "backup")
+    with patch.object(SlurmSystem, "submit_sbatch") as submit, pytest.raises(ValueError, match="SBATCH_PARTITION"):
+        runner.run()
+    submit.assert_not_called()
 
 
 def test_reject_mixed_modes_and_missing_single_sbatch(runs, slurm_system):
@@ -202,7 +229,8 @@ def _record(tr, state):
         receipt.update(
             start="2026-01-01T00:00:00+00:00", finish="2026-01-01T00:00:20+00:00", exit_code=0, steps=[], reaped=True
         )
-        (root / "srt_job_id.txt").write_text("123")
+        if state == "completed":
+            (root / "srt_job_id.txt").write_text("123")
         job = root / "srt_slurm_outputs/123"
         (job / "logs").mkdir(parents=True)
         (job / "123.json").write_text(
@@ -230,7 +258,9 @@ def test_one_parent_reports_each_outcome_and_propagates_failure(slurm_system, ru
         patch("cloudai.handlers._ensure_installation"),
         patch("cloudai.handlers.generate_reports"),
         patch.object(SlurmSystem, "submit_sbatch", side_effect=submit) as sbatch,
-        patch.object(SlurmSystem, "is_job_completed", return_value=True),
+        patch.object(SlurmSystem, "is_job_completed", side_effect=[RuntimeError("sacct"), False, True]),
+        patch.object(SlurmSystem, "is_job_running", side_effect=RuntimeError("running status")),
+        patch("time.sleep"),
         patch.object(
             runner.runner,
             "on_job_completion",

@@ -82,6 +82,7 @@ benchmark:
         "cmd_args.result_format",
         "cmd_args.execution_mode",
         "cmd_args.agentx_concurrencies",
+        "cmd_args.cleanup_timeout_seconds",
         "cmd_args.recipe_override_mode",
     ]
     assert "cmd_args.recipe_overrides" not in tdef.dse_excluded_args

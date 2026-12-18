@@ -32,6 +32,7 @@ class SRTSlurmCmdArgs(CmdArgs):
     recipe_path: Path
     cluster_config: Path
     execution_mode: Literal["apply", "render"] = "apply"
+    cleanup_timeout_seconds: int = Field(default=120, gt=0)
     # A custom AgentX command owns its concurrency loop, outside the SRT schema.
     agentx_concurrencies: list[int] | None = None
     result_format: Literal["sa-bench", "agentx"] = "sa-bench"
@@ -47,6 +48,7 @@ class SRTSlurmCmdArgs(CmdArgs):
             "cmd_args.result_format",
             "cmd_args.execution_mode",
             "cmd_args.agentx_concurrencies",
+            "cmd_args.cleanup_timeout_seconds",
             "cmd_args.recipe_override_mode",
         ]
 
