@@ -96,28 +96,42 @@ class Launcher:
         ]
         idx = len(self.launches)
         log_path = self.output / f"nixl-ep-v2-launch-{idx}.log"
-        process = subprocess.Popen(prefix, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-        if process.stdout is None:
-            raise RuntimeError("EPv2 supervisor output pipe was not created")
-        os.set_blocking(process.stdout.fileno(), False)
         launch = {
             "index": idx,
             "node": node,
             "gpus": gpus,
             "expected": [(r, p) for r, p, _ in batch],
             "workers": [],
-            "process": process,
             "log": log_path.open("wb"),
             "buffer": b"",
             "exit_code": None,
         }
-        self.launches.append(launch)
+        process = self.start_supervisor(prefix, launch)
+        if process.stdout is None:
+            raise RuntimeError("EPv2 supervisor output pipe was not created")
+        os.set_blocking(process.stdout.fileno(), False)
         self.selector.register(process.stdout, selectors.EVENT_READ, launch)
         self.inflight = launch
         for rank, first, free in batch:
             self.pending.remove((free, rank, first))
             self.free.remove(rank)
         print(f"Starting EPv2 supervisor {idx} on {node}, GPUs {gpus}, ranks {launch['expected']}", flush=True)
+
+    def start_supervisor(self, command, launch):
+        process = None
+        try:
+            process = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
+            )
+            launch["process"] = process
+            self.launches.append(launch)
+            return process
+        except BaseException:
+            if process is not None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+            launch["log"].close()
+            raise
 
     def handle_line(self, launch, line):
         text = line.decode(errors="replace")

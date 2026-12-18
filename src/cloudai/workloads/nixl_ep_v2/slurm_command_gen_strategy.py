@@ -44,6 +44,26 @@ class NixlEPV2SlurmCommandGenStrategy(SlurmCommandGenStrategy):
     def _container_mounts(self) -> list[str]:
         return []
 
+    def gen_srun_success_check(self) -> str:
+        script = (
+            "import sys; from pathlib import Path; from cloudai.core import TestRun; "
+            "from cloudai.workloads.nixl_ep_v2 import NixlEPV2TestDefinition; "
+            "test = NixlEPV2TestDefinition.model_validate_json(sys.argv[1]); "
+            "run = TestRun(name='epv2-hook', test=test, nodes=[], num_nodes=int(sys.argv[2]), "
+            "output_path=Path(sys.argv[3])); "
+            "print(int(test.was_run_successful(run).is_successful))"
+        )
+        return shlex.join(
+            [
+                sys.executable,
+                "-c",
+                script,
+                self.tdef.model_dump_json(),
+                str(self.test_run.nnodes),
+                str(self.test_run.output_path),
+            ]
+        )
+
     def generate_test_command(self) -> list[str]:
         args = self.tdef.cmd_args
         parts = [args.python_executable, "-u", args.elastic_script, "--num-processes", str(args.num_processes_per_node)]

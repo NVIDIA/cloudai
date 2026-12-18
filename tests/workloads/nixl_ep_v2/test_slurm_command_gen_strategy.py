@@ -15,11 +15,13 @@
 # limitations under the License.
 
 import json
+import shlex
+import subprocess
 
 import pytest
 
 from cloudai.workloads.nixl_ep_v2 import NixlEPV2SlurmCommandGenStrategy
-from cloudai.workloads.nixl_ep_v2.nixl_ep_v2 import PLAN_FILE
+from cloudai.workloads.nixl_ep_v2.nixl_ep_v2 import EXIT_CODE_FILE, PLAN_FILE, RESULTS_FILE
 
 
 @pytest.mark.parametrize("nnodes", [1, 2])
@@ -48,3 +50,15 @@ def test_supervisor_launch_spec(epv2_run, slurm_system, nnodes):
     assert "--save-output" in spec["command"]
     assert "--max-scaleout-ranks" in spec["command"]
     assert "--max-scaleup-ranks" in spec["command"]
+
+
+@pytest.mark.parametrize("problem", [None, "exit", "missing_exit", "results"])
+def test_hook_verdict_uses_validated_results(epv2_run, slurm_system, write_epv2, problem):
+    write_epv2(exit_code="1" if problem == "exit" else "0")
+    if problem == "missing_exit":
+        (epv2_run.output_path / EXIT_CODE_FILE).unlink()
+    elif problem == "results":
+        (epv2_run.output_path / RESULTS_FILE).write_text("{}")
+    strategy = NixlEPV2SlurmCommandGenStrategy(slurm_system, epv2_run)
+    result = subprocess.run(shlex.split(strategy.gen_srun_success_check()), capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == ("1" if problem is None else "0")
