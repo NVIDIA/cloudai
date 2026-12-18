@@ -25,10 +25,10 @@ import cloudai.models.output
 import cloudai.output
 from cloudai.configurator import CloudAIGymEnv
 from cloudai.configurator.env_params import EnvParams
-from cloudai.core import BaseJob, JobStatusResult, Registry, System, TestRun, TestScenario
+from cloudai.core import BaseJob, JobFailureError, JobStatusResult, Registry, System, TestRun, TestScenario
 from cloudai.util import format_time_limit, parse_time_limit
 
-from .slurm_command_gen_strategy import SlurmCommandGenStrategy
+from .slurm_command_gen_strategy import SingleSbatchPlan, SlurmCommandGenStrategy
 from .slurm_metadata import SlurmJobMetadata, SlurmStepMetadata
 from .slurm_runner import SlurmJob, SlurmRunner
 from .slurm_system import SlurmSystem
@@ -44,6 +44,8 @@ class SingleSbatchRunner(SlurmRunner):
         super().__init__(mode, system, test_scenario, output_path)
         self.system = cast(SlurmSystem, system)
         self.job_name = "cloudai-single-sbatch"
+        self._plan: SingleSbatchPlan | None = None
+        self._cancel_error: Exception | None = None
         for tr in test_scenario.test_runs:
             if not tr.is_dse_job:
                 continue
@@ -64,6 +66,10 @@ class SingleSbatchRunner(SlurmRunner):
             f"#SBATCH --error={self.scenario_root.absolute() / 'common.err'}",
             f"#SBATCH --partition={self.system.default_partition}",
         ]
+        if self._plan:
+            if self.system.account:
+                batch_script_content.append(f"#SBATCH --account={self.system.account}")
+            return [*batch_script_content, *self._plan.directives]
         time_limit = self.build_time_limit()
         if time_limit:
             batch_script_content.append(f"#SBATCH --time={time_limit}")
@@ -161,6 +167,13 @@ class SingleSbatchRunner(SlurmRunner):
         return "\n".join(vars)
 
     def gen_sbatch_content(self) -> str:
+        if self._plan is None:
+            first = self.test_scenario.test_runs[0]
+            strategy = self.get_cmd_gen_strategy(self.system, first)
+            if isinstance(strategy, SlurmCommandGenStrategy):
+                self._plan = strategy.prepare_single_sbatch(self.all_trs, self.scenario_root)
+        if self._plan:
+            return "\n".join(["#!/bin/bash", *self.get_sbatch_directives(), "", self._plan.command, ""])
         content: list[str] = ["#!/bin/bash", *self.get_sbatch_directives(), ""]
         content.extend(self.aux_commands())
         content.append("")
@@ -191,6 +204,9 @@ class SingleSbatchRunner(SlurmRunner):
 
     @property
     def all_trs(self) -> Generator[TestRun, None, None]:
+        if self._plan:
+            yield from self._plan.runs
+            return
         for tr in self.test_scenario.test_runs:
             if tr.is_dse_job:
                 for _tr in self.unroll_dse(tr):
@@ -207,6 +223,29 @@ class SingleSbatchRunner(SlurmRunner):
                 f"Skipping telemetry ({', '.join(enabled)}) in single-sbatch mode. Run one job per case to collect it."
             )
 
+    def shutdown(self) -> None:
+        try:
+            super().shutdown()
+        except Exception as exc:
+            if self._plan is None:
+                raise
+            # A failed cancellation does not release the allocation. Continue polling.
+            self._cancel_error = exc
+
+    def _wait_for_allocation(self, job: SlurmJob) -> None:
+        tr = job.test_run
+        self.testrun_to_job_map[tr] = job
+        if self.shutting_down:
+            self.shutdown()
+        while self.jobs:
+            for _, result in self.poll_jobs():
+                if self._cancel_error:
+                    raise JobFailureError(tr.name, str(self._cancel_error)) from self._cancel_error
+                if not result.is_successful or self.shutting_down:
+                    raise JobFailureError(tr.name, result.error_message or "Allocation cancelled")
+            if self.jobs:
+                time.sleep(self.system.monitor_interval)
+
     def run(self):
         if self.shutting_down:
             return
@@ -217,6 +256,11 @@ class SingleSbatchRunner(SlurmRunner):
         job = self._submit_test(tr)
         self.jobs.append(job)
         self.update_run_output(job)
+
+        if self._plan:
+            self._wait_for_allocation(job)
+            self.handle_dse()
+            return
 
         if self.shutting_down:
             self.system.kill(job)
@@ -253,15 +297,13 @@ class SingleSbatchRunner(SlurmRunner):
             )
 
             try:
-                for idx, combination in enumerate(tr.all_combinations, start=1):
-                    sampled_env_params = gym.params.sample(idx) if gym.params is not None else {}
-                    next_tr = tr.apply_params_set(combination, env_params=sampled_env_params)
-                    next_tr.step = idx
-                    next_tr.output_path = self.get_job_output_path(next_tr)
-
-                    if not next_tr.test.constraint_check(next_tr, self.system):
+                combinations = tr.all_combinations
+                for next_tr in self._plan.runs if self._plan else self.unroll_dse(tr):
+                    if next_tr.name != tr.name:
                         continue
-
+                    idx = next_tr.step
+                    combination = combinations[idx - 1]
+                    sampled_env_params = gym.params.sample(idx) if gym.params is not None else {}
                     gym.test_run = next_tr
                     observation = gym.get_observation()
                     reward = gym.compute_reward(observation)
@@ -278,12 +320,38 @@ class SingleSbatchRunner(SlurmRunner):
     def completed_test_runs(self, job: BaseJob) -> list[TestRun]:
         return list(self.all_trs)
 
+    def get_job_status(self, job: BaseJob) -> JobStatusResult:
+        if self._plan is None:
+            return super().get_job_status(job)
+        metadata = cast(SlurmJob, job).metadata
+        if metadata is None:
+            return JobStatusResult(False, f"Missing Slurm accounting for allocation {job.id}")
+        if metadata.state != "COMPLETED" or metadata.exit_code not in {"0", "0:0"}:
+            return JobStatusResult(False, f"Allocation {job.id} ended in {metadata.state} ({metadata.exit_code})")
+        for tr in self.all_trs:
+            result, _, _ = self._plan.result(tr, str(job.id))
+            if not result.is_successful:
+                return result
+        return JobStatusResult(True)
+
+    def _planned_run(self, plan: SingleSbatchPlan, job: SlurmJob, tr: TestRun) -> cloudai.models.output.Run | None:
+        outcome, start, finish = plan.result(tr, str(job.id))
+        run = super().get_run_output(job, tr, outcome)
+        if run is not None:
+            run.start, run.finish = start, finish
+            run.duration = cloudai.output.elapsed_seconds(start, finish)
+            if self.shutting_down and not outcome.is_successful:
+                run.status = "cancelled"
+        return run
+
     def get_run_output(
         self, job: BaseJob, tr: TestRun, result: JobStatusResult | None = None
     ) -> cloudai.models.output.Run | None:
         run_job = copy.copy(cast(SlurmJob, job))
         allocation_metadata = run_job.metadata
         run_job.metadata = None
+        if self._plan and result is not None:
+            return self._planned_run(self._plan, run_job, tr)
         output_arg = f"--output={tr.output_path.absolute()}/stdout.txt"
         steps = (
             [step for step in allocation_metadata.job_steps if output_arg in step.submit_line.split()]
@@ -320,6 +388,8 @@ class SingleSbatchRunner(SlurmRunner):
             f.write(self.gen_sbatch_content())
 
         job_id = 0
+        if self.shutting_down:
+            raise JobFailureError(tr.name, "Cancelled before submission")
         if self.mode == "run":
             script_path = self.scenario_root / "cloudai_sbatch_script.sh"
             job_id = self.system.submit_sbatch(script_path, tr.name)

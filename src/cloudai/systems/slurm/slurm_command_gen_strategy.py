@@ -17,6 +17,8 @@
 import logging
 import shlex
 from abc import abstractmethod
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -27,6 +29,7 @@ import toml
 from cloudai.core import (
     TELEMETRY_WINDOW_FILE,
     CommandGenStrategy,
+    JobStatusResult,
     Registry,
     System,
     TelemetrySource,
@@ -36,6 +39,16 @@ from cloudai.core import (
 from cloudai.models.scenario import TestRunDetails
 
 from .slurm_system import SlurmSystem
+
+
+@dataclass(frozen=True)
+class SingleSbatchPlan:
+    """A workload that launches its own steps inside the batch shell."""
+
+    runs: list[TestRun]
+    directives: list[str]
+    command: str
+    result: Callable[[TestRun, str], tuple[JobStatusResult, datetime | None, datetime | None]]
 
 
 class SlurmCommandGenStrategy(CommandGenStrategy):
@@ -82,6 +95,10 @@ class SlurmCommandGenStrategy(CommandGenStrategy):
     @property
     def mpi(self) -> str:
         return self.system.mpi
+
+    def prepare_single_sbatch(self, runs: Iterable[TestRun], root: Path) -> SingleSbatchPlan | None:
+        """Optionally prepare a whole scenario before the runner writes its allocation headers."""
+        return None
 
     def store_test_run(self) -> None:
         test_cmd, srun_cmd = (" ".join(self.generate_test_command()), self.gen_srun_command())
