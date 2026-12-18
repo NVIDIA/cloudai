@@ -46,6 +46,11 @@ def test_source_is_switched_off_without_counters() -> None:
     assert parse_telemetry_spec({"nvidia_smi": {"enable": False}})["nvidia_smi"].enable is False
 
 
+def test_table_named_like_the_window_file_is_rejected() -> None:
+    with pytest.raises(ValueError, match="it is the name of the file that holds the workload window"):
+        parse_telemetry_spec({"window.toml": {"type": "nvidia_smi", "enable": False}})
+
+
 @pytest.mark.parametrize("name", ["../../escape", "gpu power; touch x", "a:b", "", ".", "..", "-n"])
 def test_unsafe_table_name_is_rejected(name: str) -> None:
     with pytest.raises(ValueError, match="Invalid telemetry table name"):

@@ -33,6 +33,9 @@ navigation:
   - page: Prepare and clean up with hooks
     path: ../doc/guides/hooks.mdx
     slug: guides/hooks
+  - page: Collect telemetry
+    path: ../doc/guides/telemetry.mdx
+    slug: guides/telemetry
   - page: Prepare model weights
     path: ../doc/guides/model-access.mdx
     slug: guides/model-access
@@ -191,6 +194,9 @@ navigation:
   - page: Add a reporter
     path: ../doc/extend/reporter.mdx
     slug: extend/reporter
+  - page: Add a telemetry source
+    path: ../doc/extend/telemetry-source.mdx
+    slug: extend/telemetry-source
   - page: Add an optimization agent
     path: ../doc/extend/agent.mdx
     slug: extend/agent

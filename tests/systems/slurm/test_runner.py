@@ -23,7 +23,7 @@ import pytest
 import cloudai.core
 import cloudai.metrics
 import cloudai.models.output
-from cloudai.systems.slurm import SlurmJob, SlurmRunner, SlurmSystem
+from cloudai.systems.slurm import SingleSbatchRunner, SlurmJob, SlurmRunner, SlurmSystem
 from cloudai.systems.slurm.slurm_metadata import SlurmStepMetadata
 
 
@@ -181,3 +181,32 @@ def test_slurm_output_unknown_timing_and_metric_failure(
     }
     assert runner._output_timestamp(timestamp) is None
     assert "broken metrics" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "runner_cls,mode,collected",
+    [(SlurmRunner, "run", True), (SlurmRunner, "dry-run", False), (SingleSbatchRunner, "run", False)],
+)
+def test_telemetry_is_collected_only_for_a_job_per_case(
+    tmp_path: pathlib.Path,
+    base_tr: cloudai.core.TestRun,
+    slurm_system: SlurmSystem,
+    runner_cls: type[SlurmRunner],
+    mode: str,
+    collected: bool,
+) -> None:
+    scenario = cloudai.core.TestScenario(name="scenario", test_runs=[base_tr])
+    runner = runner_cls(mode, slurm_system, scenario, tmp_path)
+    job = SlurmJob(base_tr, id=123)
+    with (
+        mock.patch.object(SlurmSystem, "complete_job", return_value=["node01"]),
+        mock.patch.object(runner, "store_job_metadata"),
+        mock.patch.object(runner, "get_cmd_gen_strategy"),
+        mock.patch("cloudai.systems.slurm.slurm_runner.collect_telemetry_after_job") as collect,
+    ):
+        runner.on_job_completion(job)
+
+    if collected:
+        collect.assert_called_once_with(base_tr, ["node01"])
+    else:
+        collect.assert_not_called()
