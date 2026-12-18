@@ -14,15 +14,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from __future__ import annotations
+
+import datetime
+import hashlib
 import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from cloudai.core import TestRun
-
 if TYPE_CHECKING:
+    from cloudai.core import TestRun
+
     from .srt_slurm import SRTSlurmTestDefinition
 
 
@@ -76,6 +80,10 @@ def load_gpu_counts(path: Path) -> JobGPUCounts:
     resources = metadata.get("resources")
     if not isinstance(resources, dict):
         raise ValueError(f"Missing resources in srt-slurm job metadata: {path}")
+    return gpu_counts(resources, path)
+
+
+def gpu_counts(resources: dict[str, Any], path: Path) -> JobGPUCounts:
     counts = {}
     for role in ("agg", "prefill", "decode"):
         workers = resources.get(f"{role}_workers")
@@ -200,8 +208,17 @@ def load_srt_slurm_results(tdef: "SRTSlurmTestDefinition", tr: TestRun) -> list[
     metadata = tdef.metadata_path(tr)
     if metadata is None:
         raise ValueError("No submitted srt-slurm job ID for required job metadata")
+    if tdef.cmd_args.execution_mode == "render":
+        receipt = execution_receipt(tr, metadata.stem)
+        if receipt["state"] != "completed":
+            raise ValueError(receipt["error"] or "Incomplete SRT execution")
+        return checked_results(tr.output_path, metadata.stem)
+    return _read_results(logs, metadata, tdef.cmd_args.result_format)
+
+
+def _read_results(logs: Path, metadata: Path, result_format: str) -> list[dict[str, float]]:
     gpus = load_gpu_counts(metadata)
-    if tdef.cmd_args.result_format == "agentx":
+    if result_format == "agentx":
         results = []
         for path in sorted((logs / "agentic").glob("*.json")):
             metrics = agentx_metrics(read_json(path), gpus)
@@ -220,3 +237,69 @@ def load_srt_slurm_results(tdef: "SRTSlurmTestDefinition", tr: TestRun) -> list[
     if not isinstance(runs, list):
         return []
     return [metrics for run in runs if isinstance(run, dict) and (metrics := sa_bench_metrics(run, gpus))]
+
+
+def digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def execution_receipt(tr: TestRun, job_id: str) -> dict[str, Any]:
+    root = tr.output_path
+    receipt = read_json(root / "srt_execution.json")
+    inputs = root / "srt_render" / "inputs.json"
+    identity = {"case": tr.name, "iteration": tr.current_iteration, "step": tr.step}
+    if (
+        not inputs.is_file()
+        or receipt.get("job_id") != job_id
+        or not receipt.get("nodes")
+        or receipt.get("inputs_sha256") != digest(inputs)
+        or read_json(inputs).get("identity") != identity
+        or receipt.get("identity") != identity
+        or receipt.get("state") not in ("completed", "failed", "not_started")
+        or not isinstance(receipt.get("error"), str)
+    ):
+        raise ValueError("Missing or mismatched SRT execution receipt")
+    if receipt["state"] == "not_started":
+        if receipt.get("start") is not None or receipt.get("finish") is not None:
+            raise ValueError("Unexpected timestamps for an unstarted SRT execution")
+        return receipt
+    try:
+        start, finish = (datetime.datetime.fromisoformat(receipt[key]) for key in ("start", "finish"))
+        if start.tzinfo is None or finish.tzinfo is None or finish < start:
+            raise ValueError
+    except (KeyError, ValueError, TypeError) as exc:
+        raise ValueError("Invalid SRT execution timestamps") from exc
+    if receipt["state"] == "completed" and (
+        type(receipt.get("exit_code")) is not int
+        or receipt["exit_code"] != 0
+        or receipt.get("steps") != []
+        or receipt.get("reaped") is not True
+        or receipt["error"]
+    ):
+        raise ValueError("Unconfirmed SRT exit or cleanup")
+    return receipt
+
+
+def checked_results(root: Path, job_id: str) -> list[dict[str, float]]:
+    render = root / "srt_render"
+    inputs = read_json(render / "inputs.json")
+    job = root / "srt_slurm_outputs" / job_id
+    metadata = job / f"{job_id}.json"
+    actual = read_json(metadata).get("resources")
+    expected = inputs.get("resources")
+    if (
+        not isinstance(actual, dict)
+        or not isinstance(expected, dict)
+        or not all(actual.get(key) == value for key, value in expected.items())
+    ):
+        raise ValueError("SRT resources differ from the prepared run")
+    if not (job / "recipe.lock.yaml").is_file() or read_json(job / "cleanup.json") != {
+        "job_id": job_id,
+        "reaped": True,
+    }:
+        raise ValueError("Missing SRT lockfile or unconfirmed cleanup")
+    rows = _read_results(job / "logs", metadata, inputs.get("format", ""))
+    observed = [row.get("concurrency", -1) for row in rows]
+    if not rows or sorted(observed) != inputs.get("expected"):
+        raise ValueError(f"Incomplete SRT concurrency coverage: {observed}")
+    return rows

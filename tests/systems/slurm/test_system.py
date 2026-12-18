@@ -634,6 +634,26 @@ def test_allocate_nodes_exceeding_limit(
 
 
 @pytest.mark.parametrize(
+    "states,completed",
+    [
+        ("RESIZING\nCOMPLETED", True),
+        ("COMPLETED\nRESIZING", True),
+        ("RESIZING\nRUNNING", False),
+        ("COMPLETING", False),
+        ("OUT_OF_MEMORY", True),
+        ("CANCELLED by 123", True),
+    ],
+)
+def test_planned_job_tracks_the_allocation(slurm_system, states, completed):
+    job = SlurmJob(test_run=Mock(), id=1, monitor_allocation=True)
+    command = Mock(returncode=0)
+    command.communicate.return_value = (states, "")
+    slurm_system.cmd_shell.execute = Mock(return_value=command)
+    assert slurm_system.is_job_completed(job) is completed
+    slurm_system.cmd_shell.execute.assert_called_once_with("sacct -j 1 --format=State%32 --allocations --noheader")
+
+
+@pytest.mark.parametrize(
     "stdout,stderr,is_completed",
     [
         ("COMPLETED", "", True),

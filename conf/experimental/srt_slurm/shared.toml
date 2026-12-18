@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: NVIDIA CORPORATION & AFFILIATES
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name = "srt_shared"
+
+[[Tests]]
+id = "previous"
+name = "previous"
+description = "SGLang v0.5.9 on the shared allocation"
+test_template_name = "SRTSlurm"
+num_nodes = 1
+time_limit = "00:30:00"
+
+  [[Tests.git_repos]]
+  url = "https://github.com/jj10306/srt-slurm.git"
+  commit = "8aa4f6cb1f91e79bdeedd685ed4f41239d435643"
+
+  [Tests.cmd_args]
+  execution_mode = "render"
+  recipe_path = "conf/experimental/srt_slurm/shared.yaml"
+  cluster_config = "conf/experimental/srt_slurm/srtslurm.yaml"
+
+    [Tests.cmd_args.recipe_overrides]
+    model.container = "docker.io/lmsysorg/sglang:v0.5.9"
+
+[[Tests]]
+id = "current"
+name = "current"
+description = "SGLang v0.5.10 on the shared allocation"
+test_template_name = "SRTSlurm"
+num_nodes = 1
+time_limit = "00:30:00"
+
+  [[Tests.git_repos]]
+  url = "https://github.com/jj10306/srt-slurm.git"
+  commit = "8aa4f6cb1f91e79bdeedd685ed4f41239d435643"
+
+  [Tests.cmd_args]
+  execution_mode = "render"
+  recipe_path = "conf/experimental/srt_slurm/shared.yaml"
+  cluster_config = "conf/experimental/srt_slurm/srtslurm.yaml"
+
+    [Tests.cmd_args.recipe_overrides]
+    model.container = "docker.io/lmsysorg/sglang:v0.5.10"
