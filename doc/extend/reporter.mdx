@@ -102,6 +102,9 @@ custom = { enable = true }
 For additional options, subclass `ReportConfig` and pass an instance at registration; the parsed values are
 available through `self.config`.
 
+Set the class attribute `skip_on_dry_run = True` on a reporter that should not run on a dry run,
+such as one that publishes results outside the results directory.
+
 Verify successful, failed, and missing-metric cases. Return `METRIC_ERROR` for a failed metric,
 using identity checks rather than treating every numeric `-1.0` as an error.
 See [Agent and search settings](/reference/agents) for metric failure behavior.
@@ -149,8 +152,9 @@ Registry().update_scenario_report("s3", CompanyS3Reporter, S3UploadConfig())
 main()
 ```
 
-The override runs once each time the report is generated, including during `generate-report` and `dry-run`,
-and replaces the default check that the bucket is set and exists. The credentials it obtains must stay valid
+The override runs once each time the report is generated, including during `generate-report`,
+and replaces the default check that the bucket is set and exists. It is not called on a dry run, which
+skips the report. The credentials it obtains must stay valid
 until the tree and tarball uploads finish. If it raises, the report fails with a warning and nothing is
 uploaded. The system and user names in `key_prefix` are unverified labels, not the caller's identity. For
 extension options, register a subclass of `S3UploadConfig`.

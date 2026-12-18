@@ -92,6 +92,19 @@ prefix = "system-prefix"
         generate.assert_not_called()
 
 
+def test_s3_report_is_not_generated_for_a_dry_run(slurm_system: SlurmSystem) -> None:
+    scenario = TestScenario(name="test-scenario", test_runs=[])
+    scenario.reports["s3"] = S3UploadConfig(enable=True, bucket="bucket")
+
+    with (
+        patch.object(Registry, "ordered_scenario_reports", return_value=[("s3", S3UploadReporter)]),
+        patch.object(S3UploadReporter, "generate", autospec=True) as generate,
+    ):
+        generate_reports(slurm_system, scenario, slurm_system.output_path, dry_run=True)
+
+    generate.assert_not_called()
+
+
 class TestS3UploadReporter:
     """Tests for uploading a results directory to object storage."""
 
