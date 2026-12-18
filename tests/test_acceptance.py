@@ -219,6 +219,7 @@ class TestInDryRun:
                     "metrics": [],
                     "runs": [],
                     "dse": None,
+                    "codegen": None,
                 }
                 for test_id, name, description in scenario["tests"]
             ],

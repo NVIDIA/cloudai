@@ -241,9 +241,9 @@ def validate_domain_randomization_active(test_scenario: "TestScenario") -> None:
     """
     Reject prepped configs that declare domain randomization no agent will run.
 
-    env_params drive per-trial domain randomization, which only happens on a DSE run whose agent
+    env_params drive per-trial domain randomization, which only happens on a search run whose agent
     opts into sampling (``TestRun.is_domain_randomization_active``). Declaring env_params anywhere
-    else is a silent no-op: domain randomization is enabled but never active. DSE-ness
+    else is a silent no-op: domain randomization is enabled but never active. Search mode
     (``num_nodes``) and the agent both resolve only on the fully prepped config, so this is checked
     here rather than at parse time.
     """
@@ -256,7 +256,7 @@ def validate_domain_randomization_active(test_scenario: "TestScenario") -> None:
     if offenders:
         raise TestScenarioParsingError(
             f"Tests {offenders} declare env_params but no agent will sample them. env_params are sampled "
-            "per-trial only by a DSE run on an agent that opts into env_params sampling. Add a sweep "
-            "(a list-valued cmd_args/extra_env_vars entry or num_nodes) and use such an agent, or remove "
-            "env_params."
+            "per-trial only by a DSE or codegen run on an agent that opts into env_params sampling. Add a sweep "
+            "(a list-valued cmd_args/extra_env_vars entry or num_nodes) or an editable repository, "
+            "and use such an agent, or remove env_params."
         )

@@ -52,6 +52,8 @@ class CloudAIGymEnv(BaseGym):
     ):
         self.test_run = test_run
         self.original_test_run = copy.deepcopy(test_run)  # Preserve clean state for DSE
+        if test_run.is_codegen_job and (max_parallelism != 1 or test_run.param_space):
+            raise ValueError("Codegen requires max_parallelism=1 and scalar workload parameters and num_nodes.")
         self.runner = runner
         self.rewards = rewards
         self.max_steps = test_run.test.agent_steps
@@ -86,7 +88,15 @@ class CloudAIGymEnv(BaseGym):
         try:
             tr = self.original_test_run
             output = self.runner.experiment_output
-            output.update_dse(str(tr.name), tr.param_space, self._ranked_dse_candidates())
+            if tr.is_codegen_job:
+                candidates = [
+                    (row.step, row["action"]["git_commits"])
+                    for row in sorted(self.trajectory.records(), key=lambda row: -row["reward"])
+                    if row.get("status") in ("completed", "cached") and math.isfinite(row["reward"])
+                ]
+                output.update_codegen(str(tr.name), candidates)
+            else:
+                output.update_dse(str(tr.name), tr.param_space, self._ranked_dse_candidates())
             output.write()
         except Exception as exc:
             logging.warning("Cannot update DSE output for %s: %s", self.original_test_run.name, exc)
@@ -169,6 +179,15 @@ class CloudAIGymEnv(BaseGym):
             logging.info("DSE is cancelled; %s unfinished proposal(s) are not recorded.", unfinished)
         return [trial for trial in trials if trial.status != "pending"]
 
+    def _prepare_trial(self, action: dict[str, Any], env_params: dict[str, Any]) -> tuple[TestRun, str]:
+        source = self.original_test_run if self.original_test_run.is_codegen_job else self.test_run
+        try:
+            return source.test.prepare_trial(source, action, env_params), ""
+        except ValueError as exc:
+            if not source.is_codegen_job:
+                raise
+            return copy.deepcopy(source), str(exc)
+
     def _start_trials(
         self,
         proposals: Iterator[Proposal],
@@ -188,7 +207,7 @@ class CloudAIGymEnv(BaseGym):
             action = copy.deepcopy(action)  # the agent may reuse its dict for the next proposal
             step = self.upcoming_trial
             env_params = self.params.sample(step) if self.params else {}
-            test_run = self.test_run.apply_params_set(action, env_params=env_params)
+            test_run, preparation_error = self._prepare_trial(action, env_params)
             test_run.step = step
             trial = Trial(trial_index, action, env_params=env_params, step=step)
             trials.append(trial)
@@ -204,7 +223,13 @@ class CloudAIGymEnv(BaseGym):
                 ),
                 None,
             )
-            if cached is not None:
+            if preparation_error:
+                trial.step = None
+                trial.status = "rejected"
+                trial.observation = [self.rewards.constraint_failure] * len(self.define_observation_space())
+                trial.reward = self.rewards.constraint_failure
+                trial.error_message = preparation_error
+            elif cached is not None:
                 logging.info(
                     "Retrieved cached result from trajectory with reward %s (from step %s). Skipping execution.",
                     cached["reward"],
@@ -213,6 +238,7 @@ class CloudAIGymEnv(BaseGym):
                 trial.status = "cached"
                 trial.observation = [cached[f"observation.{metric}"] for metric in test_run.test.agent_metrics]
                 trial.reward = float(cached["reward"])
+                trial.error_message = cached.get("error_message", "")
                 trial.output_path = self.iteration_dir / str(cached["step"])
                 self._record(trial, test_run)
             elif owner is not None:
@@ -283,6 +309,7 @@ class CloudAIGymEnv(BaseGym):
                 trial.observation = list(source.observation)
                 trial.reward = source.reward
                 trial.output_path = source.output_path
+                trial.error_message = source.error_message
             self._record(trial, test_run)
         for job, _ in completed:
             del executing[job.test_run.step]
@@ -298,6 +325,7 @@ class CloudAIGymEnv(BaseGym):
                 "Step %s has missing or failed metrics %s in %s.", trial.step, failed_metrics, test_run.output_path
             )
         trial.status = "failed" if failed_metrics or not job_status.is_successful else "completed"
+        trial.error_message = job_status.error_message
         trial.output_path = test_run.output_path
 
     def _record(self, trial: Trial, test_run: TestRun | None = None) -> None:
@@ -322,6 +350,7 @@ class CloudAIGymEnv(BaseGym):
             reward=trial.reward,
             observation=observation,
             env_params=trial.env_params,
+            **({"status": trial.status, "error_message": trial.error_message} if test_run.is_codegen_job else {}),
         )
         logging.info(
             "Step %s: Observation: %s, Reward: %.4f",
@@ -404,4 +433,6 @@ class CloudAIGymEnv(BaseGym):
 
     def get_cached_trajectory_result(self, action: Any, env_params: dict[str, Any]) -> "pd.Series | None":
         """Return the first trajectory row matching the action and environment parameters."""
+        if self.original_test_run.is_codegen_job:
+            return self.trajectory.find(action=action, env_params=env_params, status="completed")
         return self.trajectory.find(action=action, env_params=env_params)
