@@ -72,7 +72,7 @@ class DSECaseIterationSummary:
     observed_runtime: str
     efficiency_ratio: str
     efficiency_steps: str
-    best_config_path: Path
+    best_config_path: Path | None
     best_config_toml: str
     parameter_rows: list[DSEParameterRow]
     reward_chart_data: dict[str, Any]
@@ -352,7 +352,7 @@ def _build_iteration_summary(
         observed_runtime=format_duration(total_observed_runtime_sec if elapsed_times else None),
         efficiency_ratio=f"~{format_float(reduction_factor, 1)}x",
         efficiency_steps=f"{len(trajectory_steps):,} / {total_space:,} steps",
-        best_config_path=iteration_dir / f"{test_case.name}.toml",
+        best_config_path=iteration_dir / f"{test_case.name}.toml" if test_case.test.is_dse_job else None,
         best_config_toml=toml.dumps(test_run_details.test_definition.model_dump(), encoder=toml.TomlPathlibEncoder())
         if best_step
         else "",

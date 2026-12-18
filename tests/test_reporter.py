@@ -740,6 +740,28 @@ def _create_dse_iteration(
                 toml.dump(TestRunDetails.from_test_run(step_tr, "", "").model_dump(mode="json"), dump_file)
 
 
+def test_dse_reporter_shows_node_count_search_without_exporting_a_test_definition(
+    benchmark_tr: TestRun, slurm_system: SlurmSystem, slurm_metadata: SlurmSystemMetadata
+) -> None:
+    benchmark_tr.name = "node-count"
+    benchmark_tr.num_nodes = [1, 2]
+    benchmark_tr.iterations = 1
+    steps = [
+        {"step": n, "action": {"NUM_NODES": n}, "reward": n, "observation": [n], "elapsed_time_sec": 60} for n in (1, 2)
+    ]
+    root = slurm_system.output_path
+    _create_dse_iteration(benchmark_tr, 0, root, slurm_metadata, steps)
+    scenario = TestScenario(name="nodes", test_runs=[benchmark_tr])
+    reporter = DSEReporter(slurm_system, scenario, root, ReportConfig())
+    export = root / "node-count" / "0" / "node-count.toml"
+
+    reporter.generate()
+    assert "NUM_NODES" in (root / "nodes-dse-report.html").read_text()
+    assert not export.exists()
+    reporter.report_best_dse_config()
+    assert not export.exists()
+
+
 def test_best_dse_config_among_equal_rewards_is_the_earliest_step(
     slurm_system: SlurmSystem, slurm_metadata: SlurmSystemMetadata
 ) -> None:

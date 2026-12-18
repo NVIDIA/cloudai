@@ -291,6 +291,7 @@ class DSEReporter(Reporter):
 
         report_path = self.results_root / f"{self.test_scenario.name}-dse-report.html"
         if not self._safe_report_path(report_path):
+            logging.warning("HTML was not written. Best-config TOMLs may already have been updated.")
             return
 
         jinja_env = jinja2.Environment(loader=jinja2.FileSystemLoader(self.templates_dir), autoescape=True)
@@ -311,7 +312,7 @@ class DSEReporter(Reporter):
 
     def _write_best_configs(self, cases: list[DSECaseIterationSummary]) -> None:
         for case in cases:
-            if case.best_config_toml and self._safe_report_path(case.best_config_path):
+            if case.best_config_path and case.best_config_toml and self._safe_report_path(case.best_config_path):
                 case.best_config_path.write_text(case.best_config_toml)
 
 
