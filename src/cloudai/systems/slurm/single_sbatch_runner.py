@@ -16,6 +16,7 @@
 
 import copy
 import logging
+import os
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -173,6 +174,10 @@ class SingleSbatchRunner(SlurmRunner):
             if isinstance(strategy, SlurmCommandGenStrategy):
                 self._plan = strategy.prepare_single_sbatch(self.all_trs, self.scenario_root)
         if self._plan:
+            # sbatch gives environment options precedence over script directives.
+            overrides = sorted(key for key in os.environ if key.startswith("SBATCH_"))
+            if overrides:
+                raise ValueError(f"Unset Slurm submission overrides before using a prepared plan: {overrides}")
             return "\n".join(["#!/bin/bash", *self.get_sbatch_directives(), "", self._plan.command, ""])
         content: list[str] = ["#!/bin/bash", *self.get_sbatch_directives(), ""]
         content.extend(self.aux_commands())
@@ -238,7 +243,15 @@ class SingleSbatchRunner(SlurmRunner):
         if self.shutting_down:
             self.shutdown()
         while self.jobs:
-            for _, result in self.poll_jobs():
+            try:
+                finished = list(self.poll_jobs())
+            except (RuntimeError, OSError) as exc:
+                # poll_jobs also asks whether the job has started. A failed
+                # accounting query is not evidence that the allocation ended.
+                logging.warning("Cannot confirm Slurm allocation %s, retrying: %s", job.id, exc)
+                time.sleep(max(self.system.monitor_interval, 1))
+                continue
+            for _, result in finished:
                 if self._cancel_error:
                     raise JobFailureError(tr.name, str(self._cancel_error)) from self._cancel_error
                 if not result.is_successful or self.shutting_down:
@@ -394,11 +407,14 @@ class SingleSbatchRunner(SlurmRunner):
             script_path = self.scenario_root / "cloudai_sbatch_script.sh"
             job_id = self.system.submit_sbatch(script_path, tr.name)
         logging.info(f"Submitted slurm job: {job_id}")
-        return SlurmJob(tr, id=job_id)
+        return SlurmJob(tr, id=job_id, monitor_allocation=self._plan is not None)
 
     def _get_job_metadata(
         self, job: SlurmJob, steps_metadata: list[SlurmStepMetadata]
     ) -> tuple[Path, SlurmJobMetadata]:
+        if self._plan:
+            current = [step for step in steps_metadata if step.state != "RESIZING"]
+            steps_metadata = current or steps_metadata
         return self.scenario_root / "slurm-job.toml", SlurmJobMetadata(
             job_id=int(job.id),
             name=steps_metadata[0].name,

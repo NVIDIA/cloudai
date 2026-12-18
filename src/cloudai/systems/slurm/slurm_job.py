@@ -25,5 +25,6 @@ from .slurm_metadata import SlurmJobMetadata
 class SlurmJob(BaseJob):
     """A job class for execution on a Slurm system."""
 
+    monitor_allocation: bool = False
     nodes: list[str] = field(default_factory=list, init=False)
     metadata: SlurmJobMetadata | None = field(default=None, init=False)
