@@ -206,6 +206,36 @@ def test_run_experiment(
         assert archived.finish is not None
 
 
+@pytest.mark.parametrize("mode", ["invalid", "INVALID", "", "RUN", "dry_run", " run "])
+@pytest.mark.usefixtures("mock_standalone_execution")
+def test_run_experiment_rejects_invalid_mode(
+    mode: str,
+    system_config: pathlib.Path,
+    scenario_config: pathlib.Path,
+    standalone_system: StandaloneSystem,
+) -> None:
+    started_experiments: list[cloudai.models.output.Experiment] = []
+
+    def on_start(
+        experiment: cloudai.models.output.Experiment,
+        cancel: collections.abc.Callable[[], None],
+    ) -> None:
+        started_experiments.append(experiment)
+
+    with pytest.raises(ValueError, match="mode") as exc_info:
+        cloudai.api.run_experiment(scenario_config, system_config, mode=mode, on_start=on_start)
+
+    assert repr(mode) in str(exc_info.value)
+    assert started_experiments == []
+    assert not standalone_system.output_path.exists()
+    assert not standalone_system.install_path.exists()
+
+
+def test_run_experiment_rejects_invalid_mode_before_loading_config(tmp_path: pathlib.Path) -> None:
+    with pytest.raises(ValueError, match=r"mode.*invalid"):
+        cloudai.api.run_experiment(tmp_path / "missing-scenario.toml", tmp_path / "missing-system.toml", mode="invalid")
+
+
 @pytest.mark.parametrize("cancel_during_installation", [False, True])
 def test_cancel_from_another_thread_around_installation(
     system_config: pathlib.Path,
