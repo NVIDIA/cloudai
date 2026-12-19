@@ -107,6 +107,10 @@ SOURCE_MEMORY = DimensionDefinition("source_memory", "Source memory", Annotated[
 TARGET_MEMORY = DimensionDefinition("target_memory", "Target memory", Annotated[str, Field(strict=True, min_length=1)])
 STATISTIC = DimensionDefinition("statistic", "Statistic", Literal["mean", "median", "p99"])
 PHASE = DimensionDefinition("phase", "Phase", Annotated[str, Field(strict=True, min_length=1)])
+RANK = DimensionDefinition("rank", "World rank", Annotated[int, Field(strict=True, ge=0)])
+EXECUTION_MODE = DimensionDefinition(
+    "execution_mode", "Execution mode", Annotated[str, Field(strict=True, min_length=1)]
+)
 BENCHMARK = DimensionDefinition("benchmark", "Benchmark", Annotated[str, Field(strict=True, min_length=1)])
 
 BANDWIDTH = MetricDefinition(
@@ -222,6 +226,8 @@ MetricCatalog.register_dimensions(
     TARGET_MEMORY,
     STATISTIC,
     PHASE,
+    RANK,
+    EXECUTION_MODE,
     BENCHMARK,
 )
 

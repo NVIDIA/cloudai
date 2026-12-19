@@ -50,6 +50,8 @@ references:
   - symbol: cloudai.workloads.nixl_bench.nixl_bench.NIXLBenchTestDefinition
   - symbol: cloudai.workloads.nixl_ep.nixl_ep.NixlEPCmdArgs
   - symbol: cloudai.workloads.nixl_ep.nixl_ep.NixlEPTestDefinition
+  - symbol: cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs
+  - symbol: cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2TestDefinition
   - symbol: cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchCmdArgs
   - symbol: cloudai.workloads.nixl_kvbench.nixl_kvbench.NIXLKVBenchTestDefinition
   - symbol: cloudai.workloads.nixl_perftest.nixl_perftest.NixlPerftestCmdArgs
