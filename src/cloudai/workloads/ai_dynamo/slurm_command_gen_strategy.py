@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import logging
 import shlex
 import textwrap
@@ -38,6 +39,7 @@ from .ai_dynamo import (
 )
 
 AIPERF_SCRIPT_FILE_NAME = "aiperf.sh"
+LMCACHE_MP_CONFIG_FILE_NAME = "lmcache-mp-server.json"
 LEGACY_WORKER_ROLE_SELECTORS = frozenset({"--is-prefill-worker", "--is-decode-worker"})
 
 
@@ -68,6 +70,8 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
             env_vars["HICACHE_CONFIG_FILE"] = f"{self.CONTAINER_MOUNT_OUTPUT}/{HICACHE_CONFIG_FILE_NAME}"
         if self.td.cmd_args.lmcache is not None:
             env_vars["LMCACHE_CONFIG_FILE"] = f"{self.CONTAINER_MOUNT_OUTPUT}/{LMCACHE_CONFIG_FILE_NAME}"
+        if self.td.cmd_args.lmcache_mp is not None:
+            env_vars["LMCACHE_MP_CONFIG_FILE"] = f"{self.CONTAINER_MOUNT_OUTPUT}/{LMCACHE_MP_CONFIG_FILE_NAME}"
         return env_vars
 
     @final_env_vars.setter
@@ -187,7 +191,18 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
 
     def _get_worker_script_args(self, role: str, worker: WorkerConfig, mode: str | None) -> List[str]:
         prefix = f"--{role}-"
-        result = self._get_nested_toml_args(worker, prefix, exclude=["nodes"])
+        mp = self.td.cmd_args.lmcache_mp
+        if mp is None:
+            result = self._get_nested_toml_args(worker, prefix, exclude=["nodes"])
+        else:
+            result = self._get_toml_args(worker, prefix, exclude=["nodes", "args"])
+            result.extend(self._get_toml_args(worker.args, prefix + "args-", exclude=["kv-transfer-config"]))
+            raw = worker.args.model_dump(by_alias=True).get("kv-transfer-config")
+            config = json.loads(raw) if isinstance(raw, str) else raw
+            if config is None:
+                config = {"kv_connector": "LMCacheMPConnector", "kv_role": "kv_both"}
+            self._set_mp_connector_port(config, mp.port)
+            result.append(f"{prefix}args-kv-transfer-config {shlex.quote(json.dumps(config, separators=(',', ':')))}")
         mode_arg = f"{prefix}args-disaggregation-mode"
         has_explicit_mode = self._uses_explicit_disaggregation_mode(worker) or any(
             arg.startswith(f"{mode_arg} ") for arg in result
@@ -197,6 +212,16 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
 
         result.append(f'{mode_arg} "{mode}"')
         return result
+
+    @staticmethod
+    def _set_mp_connector_port(config: dict[str, Any], port: int) -> None:
+        if config.get("kv_connector") == "LMCacheMPConnector":
+            extra = config.setdefault("kv_connector_extra_config", {})
+            if "lmcache.mp.server_urls" not in extra:
+                extra.setdefault("lmcache.mp.port", port)
+        elif config.get("kv_connector") == "MultiConnector":
+            for child in config.get("kv_connector_extra_config", {}).get("connectors", []):
+                AIDynamoSlurmCommandGenStrategy._set_mp_connector_port(child, port)
 
     def _prepare_lmcache_config(self):
         if self.td.cmd_args.lmcache is None:
@@ -371,7 +396,7 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
 
                 : "${{FRONTEND_URL:?FRONTEND_URL is not set}}"
                 : "${{AIPERF_MODEL:={self.td.cmd_args.dynamo.model}}}"
-                : "${{AIPERF_ENDPOINT:={self.td.cmd_args.dynamo.endpoint}}}"
+                : "${{CLOUDAI_AIPERF_ENDPOINT:={self.td.cmd_args.dynamo.endpoint}}}"
                 : "${{AIPERF_FAILURE_MARKER:={self.CONTAINER_MOUNT_OUTPUT}/{self.td.failure_marker}}}"
                 """
             ).rstrip()
@@ -452,7 +477,7 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
 
             if not single_phase and idx < len(phases) - 1 and resolved_phase.health_check_between_phases:
                 health_probe_cmd = (
-                    '  if ! curl -fsS -X POST "${FRONTEND_URL}/${AIPERF_ENDPOINT}" '
+                    '  if ! curl -fsS -X POST "${FRONTEND_URL}/${CLOUDAI_AIPERF_ENDPOINT}" '
                     "-H 'Content-Type: application/json' "
                     '-d "{\\"model\\":\\"${AIPERF_MODEL}\\",\\"messages\\":[{\\"role\\":\\"user\\",'
                     '\\"content\\":\\"ping\\"}],\\"stream\\":false,\\"max_tokens\\":1}" '
@@ -486,6 +511,42 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
         script_path.chmod(0o755)
         return f"{self.CONTAINER_MOUNT_OUTPUT}/{AIPERF_SCRIPT_FILE_NAME}"
 
+    def _prepare_mp_server(self) -> list[str]:
+        mp = self.td.cmd_args.lmcache_mp
+        if mp is None:
+            return []
+        command: list[str | dict[str, Any]] = [
+            "lmcache",
+            "server",
+            *mp.server_args,
+            "--host",
+            "0.0.0.0" if mp.p2p else "127.0.0.1",
+            "--port",
+            str(mp.port),
+        ]
+        phases = self.td.cmd_args.aiperf_phases or [AIPerfPhase(name="aiperf")]
+        collect_metrics = any(
+            self._resolve_aiperf_phase(phase).args.model_dump(by_alias=True).get("server-metrics") == "auto"
+            for phase in phases
+        )
+        http_host = "0.0.0.0" if mp.p2p or collect_metrics else "127.0.0.1"
+        command.extend(["--http-host", http_host, "--http-port", str(mp.http_port)])
+        for adapter in mp.l2_adapters:
+            command.extend(["--l2-adapter", adapter])
+        for option, value in [
+            ("--l2-store-policy", mp.l2_store_policy),
+            ("--l2-prefetch-policy", mp.l2_prefetch_policy),
+        ]:
+            if value is not None:
+                command.extend([option, value])
+        path = self.test_run.output_path / LMCACHE_MP_CONFIG_FILE_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(command, indent=2) + "\n")
+        args = [f"--mp-port {mp.port}", f"--mp-http-port {mp.http_port}", f"--mp-timeout {mp.readiness_timeout}"]
+        if mp.p2p:
+            args.extend([f"--mp-coordinator-port {mp.coordinator_port}", f"--mp-p2p-port {mp.p2p_port}"])
+        return args
+
     def _gen_script_args(self, td: AIDynamoTestDefinition) -> List[str]:
         self._validate_multinode_workers()
         self._prepare_hicache_config()
@@ -508,6 +569,7 @@ class AIDynamoSlurmCommandGenStrategy(SlurmCommandGenStrategy):
             args.append(f"--storage-cache-dir {td.cmd_args.storage_cache_dir}")
         if td.cmd_args.lmcache_controller:
             args.append(f"--lmcache-controller-cmd {shlex.quote(td.cmd_args.lmcache_controller.cmd)}")
+        args.extend(self._prepare_mp_server())
 
         args.extend(
             self._get_toml_args(
