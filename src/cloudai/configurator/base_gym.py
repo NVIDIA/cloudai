@@ -35,6 +35,7 @@ class Trial:  # noqa: D101
     observation: list = dataclasses.field(default_factory=list)
     reward: float = 0.0
     output_path: pathlib.Path | None = None
+    error_message: str = ""
 
     @property
     def done(self) -> bool:
@@ -53,6 +54,7 @@ class Trial:  # noqa: D101
             "step": self.step,
             "output_path": self.output_path,
             "env_params": self.env_params,
+            "error_message": self.error_message,
         }
 
 

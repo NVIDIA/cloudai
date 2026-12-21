@@ -750,6 +750,14 @@ def test_validate_domain_randomization_active_allows_dse_run(dse_tr: TestRun, st
     validate_domain_randomization_active(TestScenario(name="s", test_runs=[dse_tr]))  # no exception == pass
 
 
+def test_validate_domain_randomization_active_allows_codegen_run(base_tr, stub_agent_name, codegen_repo):
+    base_tr.test.git_repos = [codegen_repo[0]]
+    base_tr.test.env_params = {"ball_speed": EnvParamSpec()}
+    base_tr.test.agent = stub_agent_name
+    assert base_tr.is_codegen_job and not base_tr.is_dse_job
+    validate_domain_randomization_active(TestScenario(name="s", test_runs=[base_tr]))
+
+
 def test_validate_domain_randomization_active_allows_num_nodes_sweep(base_tr: TestRun, stub_agent_name: str) -> None:
     base_tr.test.env_params = {"ball_speed": EnvParamSpec()}
     base_tr.test.agent = stub_agent_name
@@ -798,3 +806,52 @@ def test_parallel_dse_configuration(scheduler, parallelism, pin_nodes, error, ba
     base_tr.pin_nodes = pin_nodes
     message = _validate_parallel_dse_config(base_tr, slurm_system, parallelism)
     assert (message is None) if error is None else (message is not None and error in message)
+
+
+@pytest.mark.parametrize(
+    "capable, parallelism, sweep, message",
+    [
+        (False, 1, False, "does not support code mutations"),
+        (True, 2, False, "max_parallelism=1"),
+        (True, 1, True, "scalar workload parameters"),
+    ],
+)
+def test_codegen_rejects_unsupported_search_settings(
+    base_tr, slurm_system, stub_agent_name, codegen_repo, monkeypatch, caplog, capable, parallelism, sweep, message
+):
+    repo, _ = codegen_repo
+    base_tr.test.git_repos = [repo]
+    base_tr.test.agent = stub_agent_name
+    base_tr.test.agent_config = {"max_parallelism": parallelism}
+    if sweep:
+        base_tr.num_nodes = [1, 2]
+    monkeypatch.setattr(StubAgent, "supports_code_mutations", capable)
+    runner = Runner(
+        mode="dry-run",
+        system=slurm_system,
+        test_scenario=TestScenario(name="s", test_runs=[base_tr]),
+        runner_class=SlurmRunner,
+    )
+    assert handle_dse_job(runner) == 1
+    assert message in caplog.text
+    assert not StubAgent.received_configs
+
+
+def test_codegen_cannot_fall_through_to_benchmark_in_mixed_scenario(
+    base_tr, slurm_system, codegen_repo, monkeypatch, caplog
+):
+    codegen = copy.deepcopy(base_tr)
+    codegen.name = "codegen"
+    codegen.test.git_repos = [codegen_repo[0]]
+    runner = Runner(
+        mode="dry-run",
+        system=slurm_system,
+        test_scenario=TestScenario(name="s", test_runs=[base_tr, codegen]),
+        runner_class=SlurmRunner,
+    )
+    benchmark = MagicMock()
+    monkeypatch.setattr(runner, "run", benchmark)
+    monkeypatch.setattr("cloudai.handlers._ensure_installation", lambda *args, **kwargs: None)
+    assert not execute_experiment(runner, [])
+    benchmark.assert_not_called()
+    assert "Mixing codegen and other job types" in caplog.text

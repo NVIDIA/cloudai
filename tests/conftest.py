@@ -15,6 +15,7 @@
 # limitations under the License.
 
 import csv
+import subprocess
 from pathlib import Path
 from typing import Callable
 
@@ -22,7 +23,7 @@ import pytest
 import toml
 import yaml
 
-from cloudai.core import CommandGenStrategy, TestRun, TestScenario
+from cloudai.core import CommandGenStrategy, GitRepo, TestRun, TestScenario
 from cloudai.models.scenario import ReportConfig, TestRunDetails
 from cloudai.models.workload import CmdArgs, TestDefinition
 from cloudai.reporter import DSEReporter
@@ -32,6 +33,47 @@ from cloudai.systems.slurm import SlurmGroup, SlurmPartition, SlurmSystem
 from cloudai.systems.slurm.slurm_metadata import SlurmJobMetadata
 from cloudai.systems.standalone import StandaloneSystem
 from cloudai.workloads.nccl_test.nccl import NCCLCmdArgs, NCCLTestDefinition
+
+
+@pytest.fixture
+def codegen_repo(tmp_path: Path) -> tuple[GitRepo, Callable[..., str]]:
+    path = tmp_path / "research"
+    path.mkdir()
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=CloudAI Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                *args,
+            ],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+
+    git("init", "-b", "main")
+    (path / "kernel.py").write_text("value = 1\n")
+    (path / "evaluate.py").write_text("# fixed evaluator\n")
+    git("add", ".")
+    git("commit", "-m", "baseline")
+    return GitRepo(
+        url="https://github.com/example/research.git",
+        commit=git("rev-parse", "HEAD"),
+        editable=True,
+        modifiable_files=["kernel.py"],
+        frozen_files=["evaluate.py"],
+        installed_path=path,
+        mount_as="/workspace/research",
+    ), git
 
 
 @pytest.fixture(scope="session", autouse=True)

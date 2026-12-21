@@ -63,6 +63,13 @@ class DSE(pydantic.BaseModel):
     best_step: int | None = None
 
 
+class Codegen(pydantic.BaseModel):
+    """Best evaluated source revision for each editable repository."""
+
+    best_commits: dict[str, str] | None = None
+    best_step: int | None = None
+
+
 class Test(pydantic.BaseModel):
     """A test case with all logical executions and optional DSE metadata."""
 
@@ -74,6 +81,7 @@ class Test(pydantic.BaseModel):
     metrics: list[Metric] = pydantic.Field(default_factory=list)
     runs: list[Run] = pydantic.Field(default_factory=list)
     dse: DSE | None = None
+    codegen: Codegen | None = None
 
 
 class Experiment(pydantic.BaseModel):
