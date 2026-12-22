@@ -63,6 +63,26 @@ Iterations:
 """
 
 
+UCC_GENERATOR_LOG = """Collective:             Alltoallv
+Memory type:            cuda
+Datatype:               float32
+Reduction:              N/A
+Inplace:                0
+Warmup:
+  small                 100
+  large                 20
+Iterations:
+  small                 1000
+  large                 200
+
+       Count        Size                Time, us                       Bus Bandwidth, GB/s
+                                 avg         min         max         avg         max         min
+    67894272   271577088      748.02      592.92      914.42      425.80      537.18      348.31
+          20          80       15.74        5.72       26.33        0.01        0.02        0.01
+Total time: 0.940757 ms
+"""
+
+
 @pytest.fixture
 def ucc_tr(slurm_system: SlurmSystem) -> TestRun:
     ucc_tr = TestRun(
@@ -145,3 +165,26 @@ def test_was_run_successful_with_benchmark_failure(ucc_tr: TestRun, log_name: st
 
     assert not result.is_successful
     assert str(log_path) in result.error_message
+
+
+@pytest.mark.parametrize("num_ranks,bandwidth_header", [(0, "Bandwidth"), (4, "Bus Bandwidth"), (16, "Bus Bandwidth")])
+def test_generator_results_with_rank_preamble(
+    slurm_system: SlurmSystem, ucc_tr: TestRun, num_ranks: int, bandwidth_header: str
+) -> None:
+    rank_lines = "".join(
+        f"Rank {rank} : node{rank // 4:02d}.example.com - NVIDIA GB300 0000:00:00.0\n" for rank in range(num_ranks)
+    )
+    stdout_path = ucc_tr.output_path / "stdout.txt"
+    stdout_path.write_text(rank_lines + UCC_GENERATOR_LOG.replace("Bus Bandwidth", bandwidth_header))
+
+    data = parse_ucc_output(stdout_path)
+
+    assert data is not None
+    assert data.values.tolist() == [
+        ["67894272", "271577088", "748.02", "592.92", "914.42", "425.80", "537.18", "348.31"],
+        ["20", "80", "15.74", "5.72", "26.33", "0.01", "0.02", "0.01"],
+    ]
+    assert ucc_tr.test.was_run_successful(ucc_tr).is_successful
+    report_gen = UCCTestReportGenerationStrategy(slurm_system, ucc_tr)
+    report_gen.generate_report()
+    assert (ucc_tr.output_path / "cloudai_ucc_test_bokeh_report.html").exists()

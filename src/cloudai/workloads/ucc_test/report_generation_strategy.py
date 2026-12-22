@@ -36,9 +36,12 @@ def parse_ucc_output(res_file: Path) -> Optional[pd.DataFrame]:
     data = []
     with res_file.open("r") as file:
         content = file.read()
-        for line in content.splitlines()[14:]:  # UCC data starts at line 15
+        in_results = False
+        for line in content.splitlines():
             values = re.split(r"\s+", line.strip())
-            if len(values) == 8:  # Expected data format
+            if values == ["avg", "min", "max", "avg", "max", "min"]:
+                in_results = True
+            elif in_results and len(values) == 8:  # Expected data format
                 data.append(values)
 
     if not data:
