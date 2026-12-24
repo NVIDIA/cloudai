@@ -11,8 +11,8 @@ Inspect execution status and measurements using [Read results and generate repor
 
 ## Adapt the workload
 
-The `SRTSlurm` workload delegates benchmark job generation and submission to
-srt-slurm through `srtctl apply`, using its recipe and cluster configuration.
+By default, `SRTSlurm` uses `srtctl apply` to submit one job per trial.
+To compare two releases on the same nodes, [share one allocation](#share-one-allocation).
 Slurm schedules the job, while CloudAI monitors completion and processes results.
 The pinned srtctl version validates the recipe, including recipes without a
 `schema` field. Each CloudAI trial
@@ -66,7 +66,8 @@ For older revisions without `--set`, add this setting to the test definition:
 recipe_override_mode = "render"
 ```
 
-Render mode rejects missing keys. Select a concrete recipe first: it does not resolve variants or native override path expressions.
+`recipe_override_mode = "render"` requires a concrete recipe and existing keys.
+This setting only controls YAML overrides. Use `execution_mode` to select how jobs run.
 
 - Lists in `recipe_overrides` are search dimensions; use nested candidate lists for a recipe value that is itself a list.
 - Recipe paths, cluster configuration paths, and result format are excluded from search.
@@ -98,8 +99,7 @@ must still match the configured repository and commit.
 
 Installation runs `make setup` in a single-node, 15-minute `srun` using
 `system.toml`'s `default_partition`, `account`, and `extra_srun_args`.
-These settings apply only to the installation allocation; benchmark scheduling
-uses the supplied srt-slurm cluster config and recipe. Setup downloads runtime
+Benchmark scheduling depends on the [execution mode](#scheduling-ownership). Setup downloads runtime
 tools for the compute-node architecture. A checkout-local bootstrap
 config prevents interactive setup prompts; existing checkout configs are
 preserved. Trial submission always uses the explicit `cluster_config`.
@@ -134,7 +134,7 @@ Set the corresponding `model_paths` alias in `srtslurm.yaml` to that snapshot di
 
 ### Scheduling ownership
 
-Configure benchmark scheduling in the supplied `cluster_config`
+With `execution_mode = "apply"` (the default), configure benchmark scheduling in the supplied `cluster_config`
 (`srtslurm.yaml`) and recipe. CloudAI does not translate or merge its system
 or scenario allocation settings into these files or into `srtctl` scheduling
 arguments. Recipe overrides explicitly selected through `recipe_overrides`
@@ -168,8 +168,62 @@ When changing clusters, select both the target CloudAI system config and its
 matching `cluster_config` in the scenario, and check the recipe for explicit
 cluster-specific paths or scheduling overrides.
 
-Use normal per-trial Slurm CLI execution; single-sbatch, Slurm REST submission,
-and CloudAI pre/post-test hooks are unsupported for this workload.
+Use Slurm CLI without CloudAI pre/post-test hooks in either mode.
+
+<Anchor id="share-one-allocation" />
+
+### Share one allocation
+
+Set `execution_mode = "render"` on every case and run the scenario with
+`--single-sbatch`. CloudAI requests nodes once, then runs each rendered script
+in order. Each script runs the recipe's entire concurrency sweep.
+
+```bash
+cloudai run --system-config system.toml --single-sbatch \
+  --test-scenario conf/experimental/srt_slurm/shared.toml
+```
+
+The example compares two SGLang images at concurrencies 1 and 4. Adapt the
+cluster file and model path first. For repeatable comparisons, use immutable
+images and weights. Pin the SRT checkout by full commit SHA to a revision that supports
+`srtctl render --shared-allocation` with schema 2 and a schema 1 launch plan.
+The batch host needs Git, Slurm CLI and Python 3.9 or newer at `/usr/bin/python3`.
+Shared dry runs execute the installed renderer. On a new system, run
+`cloudai install` with the same system and scenario paths first. Installation
+can request a separate setup allocation. Then use `cloudai dry-run` with the
+same options as `run` to inspect the scripts before submission.
+
+- Use ordered cases or a serial `grid_search` with one iteration. Omit dependencies,
+  node lists, pinning, hooks and extra step arguments. CloudAI skips telemetry.
+- Match `num_nodes`, GPU capacity, tasks per node, partition and account to SRT.
+  CloudAI supplies the parent partition and account. All cases must agree on
+  resource requirements and role placement. Supported additional directives
+  are `exclusive`, `no-requeue`, `cpus-per-task`, `mem`, `mem-per-cpu`, `constraint`,
+  `qos`, `reservation` and `distribution`. Unset `SBATCH_*` environment variables
+  before submission because they override script directives.
+- Set a finite `time_limit` for the complete SRT sweep, including startup,
+  warmup, every measurement and normal teardown. It must cover the SRT time
+  limit. On timeout or cancellation, CloudAI sends TERM and waits up to
+  `cleanup_timeout_seconds` (default 120) before forcing termination.
+  CloudAI adds this allowance per case and two minutes per allocation.
+  Two 30-minute cases request 66 minutes.
+- Keep container reuse, early node release, host setup, log spooling and
+  external reporting disabled. The only supported extra CLI flag is `no-preflight`.
+- Use distinct positive SA-Bench concurrencies. For a custom AgentX command,
+  set `result_format = "agentx"` and specify its exact sweep in
+  `agentx_concurrencies`, for example `[1, 4]`.
+
+Each trial retains its recipe, cluster snapshot, launch plan and input hashes in
+`srt_render/`. Check `stdout.txt`, `stderr.txt` and `srt_execution.json` for
+execution times, exit status and cleanup. Each trial uses the same parent ID
+under its own `srt_slurm_outputs/<job_id>/` directory. CloudAI publishes
+`srt_job_id.txt` for report lookup only after the trial passes validation.
+
+CloudAI stops the comparison on an unsuccessful exit, unconfirmed cleanup,
+incomplete results or insufficient remaining time. Unstarted cases have no
+execution timestamps. Failed trials retain raw artifacts for diagnosis.
+Compare the full CSV files at matching concurrencies. A scalar DSE observation
+selects one point independently for each trial.
 
 <Anchor id="results" />
 
