@@ -99,5 +99,8 @@ def handle_non_dse_job(runner: cloudai.core.Runner, args: argparse.Namespace) ->
     finally:
         runner.runner.finish_output(successful)
         cloudai.handlers.generate_reports(
-            runner.runner.system, runner.runner.test_scenario, runner.runner.scenario_root
+            runner.runner.system,
+            runner.runner.test_scenario,
+            runner.runner.scenario_root,
+            dry_run=runner.runner.mode == "dry-run",
         )
