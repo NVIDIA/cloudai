@@ -22,7 +22,7 @@ from cloudai.workloads.common.moe_benchmark_report import MOE_BENCHMARK_PREV_MOU
 
 from .nccl import NCCLTestDefinition
 
-_ALLTOALLV_MATRIX_ENV = "ALLTOALLV_MATRIX_FILE"
+_ALLTOALLV_MATRIX_ENV = "NCCL_TESTS_ALLTOALLV_MATRIX_FILE"
 _NCCL_TESTS_ALLTOALLV_PERF = "/opt/nccl-tests/build/alltoallv_perf"
 
 # cmd_args fields that are CloudAI metadata, not nccl-tests CLI flags, and must never be forwarded to the binary.
