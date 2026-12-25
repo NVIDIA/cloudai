@@ -761,7 +761,7 @@ class TestReporters:
         assert len(reporters) == 0
 
     def test_default_reporters_size(self):
-        assert len(Registry().reports_map) == 23
+        assert len(Registry().reports_map) == 24
 
     @pytest.mark.parametrize(
         "tdef,expected_reporters",
