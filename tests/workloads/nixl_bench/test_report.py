@@ -16,6 +16,7 @@
 
 import copy
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -121,6 +122,89 @@ def test_comparison_report_contains_sol(
     assert "58.0%" in html
     assert html.count('"source_color_index":') == 6
     assert html.count('"is_sol": true') == 2
+
+
+@pytest.mark.parametrize(
+    "first,second,sizes,rows",
+    [
+        (
+            {4096: 1.0, 65536: 8.0, 1048576: 50.0},
+            {1048576: 40.0},
+            ["4KB", "64KB", "1MB"],
+            [["1.0", "n/a", "n/a"], ["8.0", "n/a", "n/a"], ["50.0", "40.0", "+10.00 (+25.00%)"]],
+        ),
+        (
+            {1048576: 40.0},
+            {4096: 1.0, 65536: 8.0, 1048576: 50.0},
+            ["4KB", "64KB", "1MB"],
+            [["n/a", "1.0", "n/a"], ["n/a", "8.0", "n/a"], ["40.0", "50.0", "-10.00 (-20.00%)"]],
+        ),
+        (
+            {4096: 1.0, 1048576: 50.0},
+            {65536: 10.0, 4194304: 60.0},
+            ["4KB", "64KB", "1MB", "4MB"],
+            [["1.0", "n/a", "n/a"], ["n/a", "10.0", "n/a"], ["50.0", "n/a", "n/a"], ["n/a", "60.0", "n/a"]],
+        ),
+        (
+            {4096: 1.0, 1048576: 50.0},
+            {4096: 2.0, 1048576: 40.0},
+            ["4KB", "1MB"],
+            [["1.0", "2.0", "-1.00 (-50.00%)"], ["50.0", "40.0", "+10.00 (+25.00%)"]],
+        ),
+        (
+            {4096: 1.0, 1048576: 50.0},
+            {},
+            ["4KB", "1MB"],
+            [["1.0", "n/a", "n/a"], ["50.0", "n/a", "n/a"]],
+        ),
+    ],
+    ids=["second-narrower", "first-narrower", "no-shared-size", "same-sizes", "second-has-no-results"],
+)
+def test_comparison_report_aligns_runs_by_block_size(
+    tmp_path: Path,
+    nixl_tr: TestRun,
+    slurm_system: SlurmSystem,
+    first: dict[int, float],
+    second: dict[int, float],
+    sizes: list[str],
+    rows: list[list[str]],
+) -> None:
+    test_runs = []
+    for name, bandwidths in (("first", first), ("second", second)):
+        tr = copy.deepcopy(nixl_tr)
+        tr.name = name
+        tr.output_path = tmp_path / name
+        tr.output_path.mkdir()
+        if bandwidths:
+            tr.output_path.joinpath("nixlbench.csv").write_text(
+                "block_size,batch_size,avg_lat,bw_gb_sec\n"
+                + "".join(f"{size},1,3.5,{bandwidth}\n" for size, bandwidth in bandwidths.items())
+            )
+        test_runs.append(tr)
+    report = NIXLBenchComparisonReport(
+        slurm_system, TestScenario(name="nixl", test_runs=test_runs), tmp_path, ComparisonReportConfig(enable=True)
+    )
+    group = report.create_group(test_runs)
+
+    section = next(section for section in report.build_sections([group]) if section.title == "Bandwidth")
+    payload = report._build_sections_v2([section])[0]
+    assert payload["chart"]["labels"] == sizes
+    assert [dataset["data"] for dataset in payload["chart"]["datasets"]] == [
+        [None if row[run] == "n/a" else float(row[run]) for row in rows]
+        for run, bandwidths in enumerate((first, second))
+        if bandwidths
+    ]
+    assert [row["data_cells"] for row in payload["table"]["rows"]] == rows
+
+    legacy_table = report.create_table(group, section.dfs, section.title, section.info_columns, section.data_columns)
+    assert [list(cells) for cells in zip(*(column.cells for column in legacy_table.columns[1:]), strict=True)] == rows
+
+    # Each legacy line keeps only the sizes its own run measured, so the line has no gaps.
+    legacy_chart = report._render_bokeh_charts([section])[0]
+    lines = [cast(Any, renderer).data_source.data for renderer in legacy_chart.renderers[::2]]
+    assert [dict(zip(line["x"], line["y"], strict=True)) for line in lines] == [
+        bandwidths for bandwidths in (first, second) if bandwidths
+    ]
 
 
 def test_nixlbench_report_parsing__noisy_output(tmp_path: Path):
