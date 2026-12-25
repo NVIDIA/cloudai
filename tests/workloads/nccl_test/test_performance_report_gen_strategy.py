@@ -14,16 +14,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from cloudai import TestRun
-from cloudai.core import METRIC_ERROR
+from cloudai.core import METRIC_ERROR, TestScenario
+from cloudai.report_generator.comparison_report import ComparisonReportConfig
 from cloudai.systems.slurm.slurm_system import SlurmSystem
 from cloudai.util.lazy_imports import lazy
-from cloudai.workloads.nccl_test import NcclTestPerformanceReportGenerationStrategy
+from cloudai.workloads.nccl_test import NcclComparisonReport, NcclTestPerformanceReportGenerationStrategy
 from cloudai.workloads.nccl_test.performance_report_generation_strategy import _parse_device_info, extract_nccl_data
 
 
@@ -239,3 +241,37 @@ def test_get_metric_returns_metric_error_for_malformed_numeric_row(
     extract_nccl_data.cache_clear()
 
     assert report_strategy.get_metric("default") is METRIC_ERROR
+
+
+def test_comparison_report_aligns_runs_by_message_size(
+    nccl_tr: TestRun, slurm_system: SlurmSystem, tmp_path: Path
+) -> None:
+    """A run that measured only the largest message is compared with the other run at that size."""
+    large_only = copy.deepcopy(nccl_tr)
+    large_only.name = "large_only"
+    large_only.output_path = tmp_path / "large_only"
+    large_only.output_path.mkdir()
+    lines = (nccl_tr.output_path / "stdout.txt").read_text().splitlines(keepends=True)
+    (large_only.output_path / "stdout.txt").write_text(
+        "".join(line for line in lines if not line.lstrip().startswith(("1000000 ", "2000000 "))).replace(
+            "130.40", "100.00"
+        )
+    )
+    report = NcclComparisonReport(
+        slurm_system,
+        TestScenario(name="nccl", test_runs=[nccl_tr, large_only]),
+        tmp_path,
+        ComparisonReportConfig(enable=True),
+    )
+
+    sections = report.build_sections([report.create_group([nccl_tr, large_only])])
+    bandwidth = next(section for section in sections if section.title == "Bandwidth")
+    rows = report._build_table_v2(bandwidth)["rows"]
+
+    assert [row["info_cells"] for row in rows] == [["1000000"], ["2000000"], ["12000000"]]
+    # The first three cells are the out-of-place bandwidth of both runs and their difference.
+    assert [row["data_cells"][:3] for row in rows] == [
+        ["20.2", "n/a", "n/a"],
+        ["30.3", "n/a", "n/a"],
+        ["130.4", "100.0", "+30.40 (+30.40%)"],
+    ]

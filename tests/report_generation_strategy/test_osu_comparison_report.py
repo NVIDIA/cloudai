@@ -97,6 +97,10 @@ def test_comparison_aligns_different_size_ranges(
     }
     for column, item in enumerate(items):
         assert [row["data_cells"][column] for row in payload["table"]["rows"]] == expected_values[item.name]
+    differences = [row["data_cells"][2] for row in payload["table"]["rows"]]
+    shared_size = "+180.00 (+900.00%)" if reverse_runs else "-180.00 (-90.00%)"
+    assert differences[0] == differences[3] == "n/a"
+    assert differences[1] == shared_size
 
 
 @pytest.mark.parametrize("missing_output", [False, True])
