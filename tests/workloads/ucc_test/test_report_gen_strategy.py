@@ -108,6 +108,14 @@ def test_bokeh_report_generation(slurm_system: SlurmSystem, ucc_tr: TestRun):
     assert (ucc_tr.output_path / "cloudai_ucc_test_bokeh_report.html").exists()
 
 
+@pytest.mark.parametrize("metric,expected", [("default", 977.52), ("time-avg", 977.52), ("time-max", 1004.35)])
+def test_get_metric_returns_float(slurm_system: SlurmSystem, ucc_tr: TestRun, metric: str, expected: float) -> None:
+    value = UCCTestReportGenerationStrategy(slurm_system, ucc_tr).get_metric(metric)
+
+    assert isinstance(value, float)
+    assert value == expected
+
+
 @pytest.mark.parametrize("bandwidth", ["0.00 0.00 0.00", "N/A N/A N/A"])
 def test_was_run_successful(ucc_tr: TestRun, bandwidth: str) -> None:
     stdout_path = ucc_tr.output_path / "stdout.txt"

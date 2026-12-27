@@ -145,10 +145,10 @@ class UCCTestReportGenerationStrategy(ReportGenerationStrategy):
             "time-avg": "Time Avg (us)",
             "time-max": "Time Max (us)",
         }
-        values: list[float] = res_data[label_to_metric[metric]].to_list()
+        values: list[str] = res_data[label_to_metric[metric]].to_list()
         if len(values) != 1:
             logging.warning(
                 "Expected to optimize for a single message size only, but got %d values",
                 len(values),
             )
-        return values[0]
+        return float(values[0])
