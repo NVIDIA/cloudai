@@ -131,6 +131,15 @@ metric_aggregate = "sum"    # sum, mean, min, max, first
 
 Raw parsed rows and normalized metric values are written to `fio_summary.csv`.
 
+<Anchor id="named-metrics" />
+
+## Named Metrics
+
+`agent_metrics` also accepts `read_bw`, `write_bw`, `read_iops`, `write_iops` and `read_latency`.
+Bandwidth (MiB/s) and IOPS are summed over every job block that fio prints, across all jobs and tasks.
+`read_latency` (usec) is the plain mean of the blocks' average latencies.
+Jobs separated by `stonewall` are also added together, and `status-interval` repeats blocks, so avoid both with these metrics.
+
 <Anchor id="api-documentation" />
 
 ## API Documentation
