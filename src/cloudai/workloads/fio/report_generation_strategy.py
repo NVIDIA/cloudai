@@ -28,7 +28,9 @@ from cloudai.core import METRIC_ERROR, MetricValue, ReportGenerationStrategy
 
 _OP_RE = re.compile(r"^\s*(read|write|trim):\s+IOPS=(?P<iops>[^,]+),\s+BW=(?P<bw>[\d.]+)(?P<bw_unit>[A-Za-z/]+)")
 _LAT_RE = re.compile(r"^\s+(?P<kind>clat|lat)\s+\((?P<unit>[^)]+)\):.*\bavg=\s*(?P<avg>[\d.]+)")
-_ALL_CLIENTS_RE = re.compile(r"^All clients: \(groupid=.*?(?=^\S[^\n]*: \(groupid=|\Z)", re.MULTILINE | re.DOTALL)
+_ALL_CLIENTS_RE = re.compile(
+    r"^All clients: \(groupid=[^\n]*\bpid=0\b.*?(?=^\S[^\n]*: \(groupid=|\Z)", re.MULTILINE | re.DOTALL
+)
 
 _BW_TO_MIB = {
     "B/s": 1 / (1024**2),

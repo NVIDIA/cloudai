@@ -187,6 +187,13 @@ def test_client_totals_are_not_counted_twice(
     assert strategy.get_metric(metric) == pytest.approx(expected)
 
 
+def test_job_named_all_clients_is_kept(standalone_system: StandaloneSystem, tmp_path: Path) -> None:
+    stdout = FIO_STDOUT_WRITE_ONLY.replace("smoke:", "All clients:")
+    strategy = _strategy_for_metric(standalone_system, tmp_path, stdout=stdout)
+
+    assert strategy.get_metric("write_bw") == 10
+
+
 @pytest.mark.parametrize("metric", ["read_bw", "read_iops", "read_latency"])
 def test_named_metric_without_matching_operation(
     standalone_system: StandaloneSystem, tmp_path: Path, metric: str
