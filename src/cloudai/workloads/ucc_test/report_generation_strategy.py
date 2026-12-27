@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 from functools import cache
 from pathlib import Path
@@ -151,4 +152,5 @@ class UCCTestReportGenerationStrategy(ReportGenerationStrategy):
                 "Expected to optimize for a single message size only, but got %d values",
                 len(values),
             )
-        return float(values[0])
+        value = float(values[0])
+        return value if math.isfinite(value) else METRIC_ERROR

@@ -16,7 +16,7 @@
 
 import pytest
 
-from cloudai.core import TestRun
+from cloudai.core import METRIC_ERROR, TestRun
 from cloudai.systems.slurm.slurm_system import SlurmSystem
 from cloudai.workloads.ucc_test.report_generation_strategy import UCCTestReportGenerationStrategy, parse_ucc_output
 from cloudai.workloads.ucc_test.ucc import UCCCmdArgs, UCCTestDefinition
@@ -114,6 +114,13 @@ def test_get_metric_returns_float(slurm_system: SlurmSystem, ucc_tr: TestRun, me
 
     assert isinstance(value, float)
     assert value == expected
+
+
+@pytest.mark.parametrize("timing", ["nan", "inf"])
+def test_get_metric_rejects_non_finite_timing(slurm_system: SlurmSystem, ucc_tr: TestRun, timing: str) -> None:
+    (ucc_tr.output_path / "stdout.txt").write_text(UCC_LOG.replace("977.52", timing))
+
+    assert UCCTestReportGenerationStrategy(slurm_system, ucc_tr).get_metric("default") is METRIC_ERROR
 
 
 @pytest.mark.parametrize("bandwidth", ["0.00 0.00 0.00", "N/A N/A N/A"])
