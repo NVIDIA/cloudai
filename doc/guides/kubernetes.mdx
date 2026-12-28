@@ -23,7 +23,8 @@ install_path = "./install"
 output_path = "./results"
 ```
 
-Point `kubectl` at the same kubeconfig and current context as CloudAI:
+CloudAI uses the same kubeconfig for its Python client and every `kubectl` command it runs.
+To check the same cluster from your shell, set `KUBECONFIG` to that file before running the commands below.
 
 ```bash
 export KUBECONFIG=/absolute/path/to/kubeconfig

@@ -26,6 +26,7 @@ from kubernetes import client
 from cloudai.core import TestRun
 from cloudai.systems.kubernetes.kubernetes_job import KubernetesJob
 from cloudai.systems.kubernetes.kubernetes_system import KubernetesSystem
+from cloudai.workloads.ai_dynamo.ai_dynamo import AIDynamoArgs, AIDynamoCmdArgs, AIDynamoTestDefinition
 
 
 @pytest.fixture
@@ -47,6 +48,45 @@ def test_initialization(k8s_system):
     assert isinstance(k8s_system.core_v1, client.CoreV1Api)
     assert isinstance(k8s_system.batch_v1, client.BatchV1Api)
     assert isinstance(k8s_system.custom_objects_api, client.CustomObjectsApi)
+
+
+@pytest.mark.parametrize("use_fallback", [False, True])
+def test_kubectl_uses_loaded_config(
+    k8s_system: KubernetesSystem, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_fallback: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("KUBECONFIG", str(k8s_system.kube_config_path))
+    configured = Path("custom config")
+    expected = tmp_path / ".kube" / "config" if use_fallback else configured.resolve()
+    expected.parent.mkdir(exist_ok=True)
+    expected.write_bytes(k8s_system.kube_config_path.read_bytes())
+    with patch.object(Path, "home", return_value=tmp_path):
+        system = KubernetesSystem(**k8s_system.model_dump(exclude={"kube_config_path"}), kube_config_path=configured)
+
+    monkeypatch.chdir(tmp_path.parent)
+    with patch("subprocess.run", return_value=Mock(stdout='{"items": []}')) as run:
+        system.get_network_attachment_definitions()
+    assert run.call_args.args[0][:3] == ["kubectl", "--kubeconfig", str(expected)]
+
+
+def test_genai_perf_uses_kubeconfig(k8s_system: KubernetesSystem, k8s_dynamo_job: KubernetesJob) -> None:
+    k8s_dynamo_job.test_run.test = AIDynamoTestDefinition(
+        name="dynamo",
+        description="Test Dynamo",
+        test_template_name="AIDynamo",
+        cmd_args=AIDynamoCmdArgs(docker_image_url="example/image", dynamo=AIDynamoArgs()),
+    )
+    k8s_dynamo_job.test_run.output_path.mkdir(parents=True)
+    with (
+        patch.object(k8s_system, "_get_dynamo_pod_by_role", return_value="frontend"),
+        patch("subprocess.run", return_value=Mock(returncode=0, stdout="", stderr="")) as run,
+    ):
+        k8s_system._run_genai_perf(k8s_dynamo_job)
+
+    prefix = ["kubectl", "--kubeconfig", str(k8s_system.kube_config_path.resolve())]
+    assert [call.args[0][:4] for call in run.call_args_list] == [
+        [*prefix, command] for command in ("cp", "exec", "exec", "cp")
+    ]
 
 
 @pytest.mark.parametrize(
@@ -89,6 +129,7 @@ def test_are_vllm_pods_ready(
         k8s_dynamo_job.name = "vllm-v1-agg"
 
         assert k8s_system.are_vllm_pods_ready(k8s_dynamo_job) == expected_result
+        assert mock_run.call_args.args[0][:3] == ["kubectl", "--kubeconfig", str(k8s_system.kube_config_path.resolve())]
 
 
 @pytest.mark.parametrize(
@@ -162,7 +203,16 @@ def test_delete_dynamo_graph_deployment(k8s_system: KubernetesSystem, job_name: 
         k8s_system._delete_dynamo_graph_deployment(job_name)
 
         mock_run.assert_called_once_with(
-            ["kubectl", "delete", "dgd", job_name, "-n", k8s_system.default_namespace],
+            [
+                "kubectl",
+                "--kubeconfig",
+                str(k8s_system.kube_config_path.resolve()),
+                "delete",
+                "dgd",
+                job_name,
+                "-n",
+                k8s_system.default_namespace,
+            ],
             capture_output=True,
             text=True,
         )
