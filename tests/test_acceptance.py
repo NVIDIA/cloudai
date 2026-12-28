@@ -134,7 +134,7 @@ class TestInDryRun:
             system_config=Path("conf/common/system/example_slurm_cluster.toml"),
             test_templates_dir=Path("conf/common/test_template"),
             tests_dir=Path("conf/common/test"),
-            hook_dir=Path("conf/common/hook"),
+            hook_dir=None,
             test_scenario=test_scenario_path,
             output_dir=tmp_path,
             enable_cache_without_check=False,

@@ -38,7 +38,9 @@ def validate_scenario(
     not create a runner, install workload dependencies, or submit jobs.
 
     Raises:
-        OSError: If a configuration file cannot be read or tests_dir is missing.
+        OSError: If a configuration file cannot be read.
+        FileNotFoundError: If a supplied tests_dir or hook_dir does not exist.
+        NotADirectoryError: If a supplied tests_dir or hook_dir is not a directory.
         cloudai.core.SystemConfigParsingError: If the system configuration is invalid.
         cloudai.core.TestConfigParsingError: If a required workload definition is invalid.
         cloudai.core.TestScenarioParsingError: If the scenario configuration is invalid.

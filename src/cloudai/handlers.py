@@ -260,6 +260,12 @@ def load_experiment(
     hook_dir: Path | None = None,
 ) -> tuple[System, list[TestDefinition], TestScenario]:
     """Parse a scenario for programmatic execution without process exits."""
+    if hook_dir is not None:
+        if not hook_dir.exists():
+            raise FileNotFoundError(f"hook_dir '{hook_dir}' does not exist.")
+        if not hook_dir.is_dir():
+            raise NotADirectoryError(f"hook_dir '{hook_dir}' is not a directory.")
+
     parser = Parser(system_path, hook_dir or HOOK_ROOT, exit_on_error=False)
     system, tests, scenario = parser.parse(tests_dir, scenario_path)
     if scenario is None:
