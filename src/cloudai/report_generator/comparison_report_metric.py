@@ -116,9 +116,10 @@ class MetricComparisonReport(ComparisonReport, abc.ABC):
 
         x_column = cloudai.metrics.dimension_label(x_dimension)
         x_label_column = f"{x_column} label"
+        # Tables and charts pair runs by row, so every run needs the same x values in the same rows.
+        x_values = sorted({value for frame in frames if not frame.empty for value in frame[x_dimension]})
         dfs = []
         for frame in frames:
-            x_values = sorted(frame[x_dimension].unique()) if not frame.empty else []
             result = lazy.pd.DataFrame(
                 {
                     x_column: x_values,

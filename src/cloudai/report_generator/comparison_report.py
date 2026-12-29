@@ -20,6 +20,7 @@ import collections
 import collections.abc
 import dataclasses
 import logging
+import math
 from abc import ABC, abstractmethod
 from itertools import cycle
 from pathlib import Path
@@ -336,7 +337,7 @@ class ComparisonReport(Reporter, ABC):
 
     @staticmethod
     def _format_diff_cell(val1: float | None, val2: float | None) -> str:
-        if val1 is None or val2 is None or val2 == 0:
+        if val1 is None or val2 is None or math.isnan(val1) or math.isnan(val2) or val2 == 0:
             return "n/a"
         diff = val1 - val2
         diff_percent = (diff / val2) * 100
@@ -672,11 +673,12 @@ class ComparisonReport(Reporter, ABC):
             for col in data_columns:
                 if col not in df.columns or not df[col].notna().any():
                     continue
+                measured = df[df[col].notna()]  # A missing size must not break the line.
                 source = lazy.bokeh_models.ColumnDataSource(
                     data={
-                        "x": df[info_columns[0]].tolist(),
-                        "y": df[col].tolist(),
-                        "segment_type": [col] * len(df),
+                        "x": measured[info_columns[0]].tolist(),
+                        "y": measured[col].tolist(),
+                        "segment_type": [col] * len(measured),
                     }
                 )
 
