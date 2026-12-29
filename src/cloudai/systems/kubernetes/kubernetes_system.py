@@ -23,6 +23,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
+from pydantic import PrivateAttr
+
 if TYPE_CHECKING:
     import kubernetes as k8s
 
@@ -45,6 +47,7 @@ class KubernetesSystem(System):
     _batch_v1: Optional[k8s.client.BatchV1Api] = None
     _custom_objects_api: Optional[k8s.client.CustomObjectsApi] = None
     _genai_perf_completed: bool = False
+    _kubectl_prefix: tuple[str, ...] = PrivateAttr()
 
     def __getstate__(self) -> dict[str, Any]:
         """Return the state for pickling, excluding non-picklable Kubernetes client objects."""
@@ -85,7 +88,9 @@ class KubernetesSystem(System):
 
         # Instantiate Kubernetes APIs
         logging.debug(f"Loading kube config from: {kube_config_path}")
-        lazy.k8s.config.load_kube_config(config_file=str(kube_config_path))
+        config_file = str(kube_config_path)
+        lazy.k8s.config.load_kube_config(config_file=config_file)
+        self._kubectl_prefix = ("kubectl", "--kubeconfig", config_file)
 
         self._core_v1 = lazy.k8s.client.CoreV1Api()
         self._batch_v1 = lazy.k8s.client.BatchV1Api()
@@ -135,7 +140,7 @@ class KubernetesSystem(System):
 
     def get_network_attachment_definitions(self) -> list[str]:
         """Return all NetworkAttachmentDefinitions in the cluster as 'namespace/name' strings."""
-        cmd = ["kubectl", "get", "network-attachment-definitions", "--all-namespaces", "-o", "json"]
+        cmd = [*self._kubectl_prefix, "get", "network-attachment-definitions", "--all-namespaces", "-o", "json"]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
         except subprocess.CalledProcessError as e:
@@ -273,7 +278,7 @@ class KubernetesSystem(System):
                 raise
 
     def are_vllm_pods_ready(self, job: KubernetesJob) -> bool:
-        cmd = ["kubectl", "get", "pods", "-n", self.default_namespace]
+        cmd = [*self._kubectl_prefix, "get", "pods", "-n", self.default_namespace]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
         except subprocess.CalledProcessError as e:
@@ -347,7 +352,7 @@ class KubernetesSystem(System):
 
         logging.debug(f"Copying wrapper script {wrapper_script_path} to pod {frontend_pod}")
         cp_wrapper_cmd = [
-            "kubectl",
+            *self._kubectl_prefix,
             "cp",
             str(wrapper_script_path),
             f"{self.default_namespace}/{frontend_pod}:{pod_wrapper_path}",
@@ -355,7 +360,7 @@ class KubernetesSystem(System):
         subprocess.run(cp_wrapper_cmd, capture_output=True, text=True, check=True)
 
         chmod_cmd = ["chmod", "+x", pod_wrapper_path]
-        kubectl_exec_cmd = ["kubectl", "exec", "-n", self.default_namespace, frontend_pod, "--", *chmod_cmd]
+        kubectl_exec_cmd = [*self._kubectl_prefix, "exec", "-n", self.default_namespace, frontend_pod, "--", *chmod_cmd]
         logging.debug(f"Making wrapper script executable in pod={frontend_pod}")
         try:
             result = subprocess.run(kubectl_exec_cmd, capture_output=True, text=True, timeout=60 * 10, check=True)
@@ -402,7 +407,15 @@ class KubernetesSystem(System):
             *genai_perf_cmd_parts,
         ]
 
-        kubectl_exec_cmd = ["kubectl", "exec", "-n", self.default_namespace, frontend_pod, "--", *wrapper_cmd]
+        kubectl_exec_cmd = [
+            *self._kubectl_prefix,
+            "exec",
+            "-n",
+            self.default_namespace,
+            frontend_pod,
+            "--",
+            *wrapper_cmd,
+        ]
         logging.debug(f"Executing genai-perf in pod={frontend_pod} cmd={kubectl_exec_cmd}")
         try:
             result = subprocess.run(kubectl_exec_cmd, capture_output=True, text=True, timeout=60 * 10)
@@ -423,7 +436,7 @@ class KubernetesSystem(System):
         tdef = cast(AIDynamoTestDefinition, job.test_run.test)
         assert isinstance(tdef, AIDynamoTestDefinition)
         cmd = [
-            "kubectl",
+            *self._kubectl_prefix,
             "cp",
             f"{self.default_namespace}/{frontend_pod}:{genai_perf_results_path}",
             str(job.test_run.output_path),
@@ -559,7 +572,7 @@ class KubernetesSystem(System):
 
     def _delete_dynamo_graph_deployment(self, job_name: str) -> None:
         logging.debug(f"Deleting DynamoGraphDeployment '{job_name}'")
-        cmd = ["kubectl", "delete", "dgd", job_name, "-n", self.default_namespace]
+        cmd = [*self._kubectl_prefix, "delete", "dgd", job_name, "-n", self.default_namespace]
         result = subprocess.run(cmd, capture_output=True, text=True)
         if result.returncode != 0:
             logging.debug(f"Failed to delete DynamoGraphDeployment: {result.stderr}")
