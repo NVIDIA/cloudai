@@ -79,7 +79,7 @@ class Parser:
         Parse configurations for system, test templates, and test scenarios.
 
         Args:
-            test_path (Optional[Path]): The file path for tests.
+            test_path (Optional[Path]): Directory containing test definitions.
             test_scenario_path (Optional[Path]): The file path for the main test scenario.
                 If None, all tests are included.
 
@@ -87,6 +87,12 @@ class Parser:
             Tuple[System, List[Test], Optional[TestScenario]]: A tuple containing the system object, a list of filtered
                 test template objects, and the main test scenario object if provided.
         """
+        if test_path is not None:
+            if not test_path.exists():
+                raise FileNotFoundError(f"Test path '{test_path}' not found.")
+            if not test_path.is_dir():
+                raise NotADirectoryError(f"tests_dir '{test_path}' is not a directory.")
+
         try:
             return self._parse(test_path, test_scenario_path)
         except (SystemConfigParsingError, TestConfigParsingError, TestScenarioParsingError) as e:
@@ -101,10 +107,7 @@ class Parser:
     ) -> tuple[System, list[TestDefinition], TestScenario | None]:
         tests: list[TestDefinition] = []
         test_parse_failures: dict[Path, TestConfigFailure] = {}
-        if test_path:
-            if not test_path.exists():
-                raise FileNotFoundError(f"Test path '{test_path}' not found.")
-
+        if test_path is not None:
             tests, test_parse_failures = TestParser(list(test_path.glob("*.toml")), self.system).parse_all()
 
         if not self.hook_root.exists():

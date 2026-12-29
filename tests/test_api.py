@@ -140,6 +140,30 @@ def test_validate_scenario(
     assert not standalone_system.install_path.exists()
 
 
+@pytest.mark.parametrize("api", [cloudai.api.validate_scenario, cloudai.api.run_experiment])
+@pytest.mark.parametrize("error", [FileNotFoundError, NotADirectoryError])
+@pytest.mark.parametrize("option", ["tests_dir", "hook_dir"])
+def test_invalid_config_directory(
+    api: collections.abc.Callable[..., object],
+    option: str,
+    error: type[OSError],
+    scenario_config: pathlib.Path,
+    system_config: pathlib.Path,
+    standalone_system: StandaloneSystem,
+    tmp_path: pathlib.Path,
+) -> None:
+    path = tmp_path / "config.toml"
+    if error is NotADirectoryError:
+        path.touch()
+
+    with pytest.raises(error) as exc_info:
+        api(scenario_config, system_config, **{option: path})
+
+    assert str(path) in str(exc_info.value)
+    assert not standalone_system.output_path.exists()
+    assert not standalone_system.install_path.exists()
+
+
 @pytest.mark.parametrize(
     ("mode", "cancel_on_start", "expected_status", "expected_runs"),
     [
