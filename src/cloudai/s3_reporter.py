@@ -77,6 +77,8 @@ class S3UploadConfig(ReportConfig):
 class S3UploadReporter(Reporter):
     """Uploads the scenario results directory to object storage."""
 
+    skip_on_dry_run = True
+
     def prepare_upload(self, request: S3UploadRequest) -> Optional[PreparedS3Upload]:
         if not request.bucket:
             logging.warning(
