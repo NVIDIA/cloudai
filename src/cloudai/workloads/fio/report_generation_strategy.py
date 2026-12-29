@@ -27,7 +27,10 @@ from typing import ClassVar
 from cloudai.core import METRIC_ERROR, MetricValue, ReportGenerationStrategy
 
 _OP_RE = re.compile(r"^\s*(read|write|trim):\s+IOPS=(?P<iops>[^,]+),\s+BW=(?P<bw>[\d.]+)(?P<bw_unit>[A-Za-z/]+)")
-_LAT_RE = re.compile(r"^\s+(?P<kind>clat|lat)\s+\((?P<unit>[^)]+)\):.*\bavg=(?P<avg>[\d.]+)")
+_LAT_RE = re.compile(r"^\s+(?P<kind>clat|lat)\s+\((?P<unit>[^)]+)\):.*\bavg=\s*(?P<avg>[\d.]+)")
+_ALL_CLIENTS_RE = re.compile(
+    r"^All clients: \(groupid=[^\n]*\bpid=0\b.*?(?=^\S[^\n]*: \(groupid=|\Z)", re.MULTILINE | re.DOTALL
+)
 
 _BW_TO_MIB = {
     "B/s": 1 / (1024**2),
@@ -42,6 +45,13 @@ _BW_TO_MIB = {
     "TB/s": 1_000_000_000_000 / (1024**2),
 }
 _LATENCY_TO_USEC = {"nsec": 0.001, "usec": 1, "msec": 1000, "sec": 1_000_000}
+_NAMED_METRICS = {
+    "read_bw": ("read", "bw", "sum"),
+    "write_bw": ("write", "bw", "sum"),
+    "read_iops": ("read", "iops", "sum"),
+    "write_iops": ("write", "iops", "sum"),
+    "read_latency": ("read", "latency", "mean"),
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -107,7 +117,7 @@ def extract_fio_data(stdout_file: pathlib.Path) -> list[FioSummary]:
         pending_bw_unit = None
         best_latency = None
 
-    for line in stdout_file.read_text().splitlines():
+    for line in _ALL_CLIENTS_RE.sub("", stdout_file.read_text()).splitlines():
         if match := _OP_RE.match(line):
             flush_pending()
             pending_operation = match.group(1)
@@ -189,21 +199,11 @@ class FioReportGenerationStrategy(ReportGenerationStrategy):
         if not rows:
             return METRIC_ERROR
 
-        by_operation = {row.operation: row for row in rows}
         if metric == "default":
             return self._configured_default_metric(rows)
-        if metric == "read_bw" and "read" in by_operation:
-            return by_operation["read"].bw_mib
-        if metric == "write_bw" and "write" in by_operation:
-            return by_operation["write"].bw_mib
-        if metric == "read_iops" and "read" in by_operation:
-            return by_operation["read"].iops
-        if metric == "write_iops" and "write" in by_operation:
-            return by_operation["write"].iops
-        if metric == "read_latency" and "read" in by_operation:
-            latency = by_operation["read"].latency_usec
-            if latency is not None:
-                return latency
+        if metric in _NAMED_METRICS:
+            operation, metric_name, aggregate = _NAMED_METRICS[metric]
+            return _aggregate_values(_metric_values(_filter_rows(rows, operation), metric_name), aggregate)
         return METRIC_ERROR
 
     def generate_report(self) -> None:
