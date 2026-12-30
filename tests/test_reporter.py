@@ -19,6 +19,7 @@ import csv
 import html
 import os
 import re
+import shutil
 import tarfile
 from dataclasses import asdict
 from pathlib import Path
@@ -739,6 +740,28 @@ def _create_dse_iteration(
                 toml.dump(TestRunDetails.from_test_run(step_tr, "", "").model_dump(mode="json"), dump_file)
 
 
+def test_dse_reporter_shows_node_count_search_without_exporting_a_test_definition(
+    benchmark_tr: TestRun, slurm_system: SlurmSystem, slurm_metadata: SlurmSystemMetadata
+) -> None:
+    benchmark_tr.name = "node-count"
+    benchmark_tr.num_nodes = [1, 2]
+    benchmark_tr.iterations = 1
+    steps = [
+        {"step": n, "action": {"NUM_NODES": n}, "reward": n, "observation": [n], "elapsed_time_sec": 60} for n in (1, 2)
+    ]
+    root = slurm_system.output_path
+    _create_dse_iteration(benchmark_tr, 0, root, slurm_metadata, steps)
+    scenario = TestScenario(name="nodes", test_runs=[benchmark_tr])
+    reporter = DSEReporter(slurm_system, scenario, root, ReportConfig())
+    export = root / "node-count" / "0" / "node-count.toml"
+
+    reporter.generate()
+    assert "NUM_NODES" in (root / "nodes-dse-report.html").read_text()
+    assert not export.exists()
+    reporter.report_best_dse_config()
+    assert not export.exists()
+
+
 def test_best_dse_config_among_equal_rewards_is_the_earliest_step(
     slurm_system: SlurmSystem, slurm_metadata: SlurmSystemMetadata
 ) -> None:
@@ -868,6 +891,8 @@ def test_dse_reporter(
         "observed_runtime": "6m",
         "efficiency_ratio": "~1.3x",
         "efficiency_steps": "3 / 4 steps",
+        "best_config_path": slurm_system.output_path / dse_case.name / "0" / f"{dse_case.name}.toml",
+        "show_in_report": True,
         "best_config_toml": toml.dumps(
             TestRunDetails.from_test_run(best_tr, "", "").test_definition.model_dump(mode="json")
         ),
@@ -887,11 +912,12 @@ def test_dse_reporter(
                 ],
             },
         ],
+        "metric_charts": [],
         "reward_chart_data": {
             "labels": [0, 1, 2],
             "rewards": [-10.0, -5.0, -7.0],
             "observations": ["10", "5", "7"],
-            "best_index": 0,
+            "best_index": 1,
         },
     }
     assert len(summaries) == 1
@@ -908,6 +934,15 @@ def test_dse_reporter(
     copied = re.search(r'<pre id="best-config-text-0">(.*?)</pre>', report, re.DOTALL)
     assert copied is not None
     assert toml.loads(html.unescape(copied.group(1)))["git_repos"][0]["installed_path"] == "/repo with spaces"
+
+    directory = slurm_system.output_path / dse_case.name / "0"
+    export = directory / f"{dse_case.name}.toml"
+    export.unlink()
+    for step in steps:
+        (directory / str(step["step"]) / "slurm-job.toml").unlink()
+
+    DSEReporter(slurm_system, scenario, slurm_system.output_path, ReportConfig()).report_best_dse_config()
+    assert toml.load(export) == exported
 
 
 @pytest.mark.parametrize(
@@ -953,3 +988,77 @@ def test_best_config_export_uses_shared_integrity_boundary(recorded_reader_repor
         with pytest.raises(trajectory_module.TrajectoryLoadError):
             reporter.report_best_dse_config()
     assert {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()} == original
+
+
+@pytest.mark.parametrize("name", ["reader", "nested/reader"])
+def test_dse_reporter_preserves_html_when_trajectory_or_dse_configuration_is_removed(
+    recorded_reader_report, name, benchmark_tr
+):
+    reporter: DSEReporter
+    reporter, directory = recorded_reader_report
+    reporter.test_scenario.name = name
+    report = reporter.results_root / f"{name}-dse-report.html"
+    report.parent.mkdir(exist_ok=True)
+    reporter.generate()
+    original = report.read_bytes()
+
+    (directory / trajectory_module.Trajectory.file_name).unlink()
+    reporter.generate()
+    assert report.read_bytes() == original
+
+    reporter.test_scenario.test_runs[:] = [benchmark_tr]
+    reporter.generate()
+    assert report.read_bytes() == original
+
+
+@pytest.mark.parametrize("path", ["../reader", "linked/reader", "reader"])
+def test_dse_reporter_protects_external_files_with_and_without_dse_cases(recorded_reader_report, path):
+    reporter: DSEReporter
+    reporter, directory = recorded_reader_report
+    reporter.test_scenario.name = path
+    root = reporter.results_root
+    outside = root.parent / "reader-dse-report.html"
+    outside.write_text("preserve")
+    (root / "linked").symlink_to(root.parent, target_is_directory=True)
+    (root / outside.name).symlink_to(outside)
+
+    reporter.generate()
+    assert outside.read_text() == "preserve"
+    assert (directory / f"{reporter.test_scenario.test_runs[0].name}.toml").is_file()
+    reporter.test_scenario.test_runs.clear()
+    reporter.generate()
+    assert outside.read_text() == "preserve"
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_dse_reporter_skips_linked_best_config_in_later_iteration(recorded_reader_report, direct):
+    reporter: DSEReporter
+    reporter, directory = recorded_reader_report
+    case = reporter.test_scenario.test_runs[0]
+    case.iterations = 2
+    second = shutil.copytree(directory, directory.with_name("1"), dirs_exist_ok=True)
+    outside = reporter.results_root.parent / "preserve.toml"
+    outside.write_text("preserve")
+    (second / f"{case.name}.toml").symlink_to(outside)
+
+    if direct:
+        reporter.report_best_dse_config()
+    else:
+        reporter.generate()
+
+    assert (directory / f"{case.name}.toml").is_file()
+    assert outside.read_text() == "preserve"
+
+
+def test_dse_reporter_exports_untimed_winner_without_a_visible_chart(recorded_reader_report):
+    reporter: DSEReporter
+    reporter, directory = recorded_reader_report
+    case = reporter.test_scenario.test_runs[0]
+    case.test.cmd_args.ngpus = [1, 2]
+    for step in (0, 1):
+        (directory / str(step) / "slurm-job.toml").unlink()
+
+    reporter.generate()
+
+    assert (directory / f"{case.name}.toml").is_file()
+    assert not (reporter.results_root / f"{reporter.test_scenario.name}-dse-report.html").exists()

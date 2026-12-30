@@ -16,6 +16,7 @@
 
 import contextlib
 import logging
+import math
 import tarfile
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -29,13 +30,10 @@ from rich.console import Console
 from rich.table import Table
 
 import cloudai.models.output
-from cloudai.configurator import Trajectory
-from cloudai.report_generator.dse_report import build_dse_summaries
+from cloudai.report_generator.dse_report import DSECaseIterationSummary, build_dse_summaries
 from cloudai.report_generator.util import load_system_metadata
-from cloudai.util import lazy_imports
 
-from .core import CommandGenStrategy, Reporter, TestRun, case_name
-from .models.scenario import TestRunDetails
+from .core import Reporter, TestRun, case_name
 
 
 @dataclass
@@ -267,26 +265,42 @@ class DSEReporter(Reporter):
     def templates_dir(self) -> Path:
         return Path(__file__).parent / "util"
 
-    def generate(self) -> None:
+    def _summaries(self) -> list[DSECaseIterationSummary]:
+        self.trs.clear()
         self.load_test_runs()
-
-        dse_cases = build_dse_summaries(
+        return build_dse_summaries(
             system=self.system,
             results_root=self.results_root,
             loaded_test_runs=self.trs,
             test_cases=self.test_scenario.test_runs,
+            include_untimed=True,
         )
 
+    def _safe_report_path(self, path: Path) -> bool:
+        if path.is_symlink() or not path.parent.resolve().is_relative_to(self.results_root.resolve()):
+            logging.warning("Skipping unsafe DSE report path %s", path)
+            return False
+        return True
+
+    def generate(self) -> None:
+        summaries = self._summaries()
+        self._write_best_configs(summaries)
+        dse_cases = [case for case in summaries if case.show_in_report]
         if not dse_cases:
             return
 
-        self.report_best_dse_config()
+        report_path = self.results_root / f"{self.test_scenario.name}-dse-report.html"
+        if not self._safe_report_path(report_path):
+            logging.warning("HTML was not written. Best-config TOMLs may already have been updated.")
+            return
 
         jinja_env = jinja2.Environment(loader=jinja2.FileSystemLoader(self.templates_dir), autoescape=True)
         template = jinja_env.get_template("dse-report.jinja2")
 
+        for case in dse_cases:
+            chart = case.reward_chart_data
+            chart["rewards"] = [r if math.isfinite(r) else None for r in chart["rewards"]]
         report = template.render(name=self.test_scenario.name, dse_cases=dse_cases)
-        report_path = self.results_root / f"{self.test_scenario.name}-dse-report.html"
         with report_path.open("w") as f:
             f.write(report)
 
@@ -294,35 +308,12 @@ class DSEReporter(Reporter):
 
     def report_best_dse_config(self):
         """Persist the highest-reward configuration for each DSE test case iteration."""
-        for tr in self.test_scenario.test_runs:
-            if not tr.test.is_dse_job:
-                continue
+        self._write_best_configs(self._summaries())
 
-            tr_root = self.results_root / tr.name / f"{tr.current_iteration}"
-            trajectory = Trajectory.load(tr_root / Trajectory.file_name, missing_ok=True)
-            if not trajectory and not (tr_root / Trajectory.file_name).is_file():
-                logging.warning("No trajectory file found for %s in %s", tr.name, tr_root)
-                continue
-
-            records = sorted(trajectory.records(), key=lambda record: record.step)
-            rewards = lazy_imports.lazy.pd.Series([record.get("reward", interpretation="column") for record in records])
-            best_step = lazy_imports.lazy.pd.Series([record.step for record in records]).loc[rewards.idxmax()]
-            best_step_details = tr_root / f"{best_step}" / CommandGenStrategy.TEST_RUN_DUMP_FILE_NAME
-            if not best_step_details.is_file():
-                logging.warning("No best step found for %s at %s", tr.name, best_step_details)
-                continue
-
-            with best_step_details.open() as f:
-                try:
-                    trd = TestRunDetails.model_validate(toml.load(f))
-                except Exception as exc:
-                    logging.warning("Failed to validate test run for %s: %s", tr.name, exc, exc_info=True)
-                    continue
-
-            best_config_path = tr_root / f"{tr.name}.toml"
-            logging.info("Writing best config for %s to %s", tr.name, best_config_path)
-            with best_config_path.open("w") as f:
-                toml.dump(trd.test_definition.model_dump(), f, encoder=toml.TomlPathlibEncoder())
+    def _write_best_configs(self, cases: list[DSECaseIterationSummary]) -> None:
+        for case in cases:
+            if case.best_config_path and case.best_config_toml and self._safe_report_path(case.best_config_path):
+                case.best_config_path.write_text(case.best_config_toml)
 
 
 class TarballReporter(Reporter):

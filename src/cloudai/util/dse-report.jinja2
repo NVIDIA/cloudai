@@ -462,38 +462,33 @@
         Chart.defaults.color = "#5f6b65";
         Chart.defaults.borderColor = "rgba(57, 66, 78, 0.10)";
 
-        document.querySelectorAll(".js-reward-chart").forEach((canvas) => {
+        document.querySelectorAll(".js-reward-chart, .js-metric-chart").forEach((canvas) => {
             const dataNode = document.getElementById(canvas.dataset.chartDataId);
             if (!dataNode) {
                 return;
             }
             const chartData = JSON.parse(dataNode.textContent);
-            const pointBackgroundColors = chartData.rewards.map((_, idx) =>
-                idx === chartData.best_index ? "#76b900" : "#39424e"
-            );
-            const pointBorderColors = chartData.rewards.map((_, idx) =>
-                idx === chartData.best_index ? "#76b900" : "#39424e"
-            );
-            const pointRadii = chartData.rewards.map((_, idx) =>
-                idx === chartData.best_index ? 5 : 3
-            );
-
+            const {points, metric, parameter} = chartData;
+            const geometric = points?.length > 2 && points[0].x > 0 && points[1].x > points[0].x &&
+                points.every((p, i) => i < 2 || p.x / points[i - 1].x === points[1].x / points[0].x);
+            const color = (ctx) => ctx.dataIndex === chartData.best_index ? "#76b900" : "#39424e";
+            canvas.parentElement.hidden = false;
             new Chart(canvas, {
                 type: "line",
                 data: {
                     labels: chartData.labels,
                     datasets: [
                         {
-                            label: "Reward",
-                            data: chartData.rewards,
+                            label: metric ?? "Reward",
+                            data: points ?? chartData.rewards,
                             borderColor: "#39424e",
                             backgroundColor: "transparent",
-                            pointBackgroundColor: pointBackgroundColors,
-                            pointBorderColor: pointBorderColors,
-                            pointRadius: pointRadii,
+                            pointBackgroundColor: color,
+                            pointBorderColor: color,
+                            pointRadius: (ctx) => ctx.dataIndex === chartData.best_index ? 5 : 3,
                             pointHoverRadius: 6,
                             borderWidth: 2,
-                            tension: 0.25,
+                            tension: points ? 0 : 0.25,
                             fill: false
                         }
                     ]
@@ -512,6 +507,7 @@
                         tooltip: {
                             callbacks: {
                                 afterBody: function (context) {
+                                    if (points) return;
                                     const idx = context[0].dataIndex;
                                     const lines = ["Observation: " + (chartData.observations[idx] || "n/a")];
                                     if (idx === chartData.best_index) {
@@ -524,21 +520,23 @@
                     },
                     scales: {
                         x: {
+                            type: points ? (geometric ? "logarithmic" : "linear") : "category",
                             title: {
                                 display: true,
-                                text: "Step"
+                                text: geometric ? parameter + " (log scale)" : (parameter ?? "Step")
                             }
                         },
                         y: {
                             title: {
                                 display: true,
-                                text: "Reward"
+                                text: metric ?? "Reward"
                             }
                         }
                     }
                 }
             });
             canvas.parentElement.classList.add("is-enhanced");
+            if (points) canvas.closest(".dse-box").querySelector("details").open = false;
         });
     });
 </script>
@@ -669,12 +667,37 @@
                             </summary>
                             <pre id="best-config-text-{{ loop.index0 }}">{{ summary.best_config_toml }}</pre>
                         </details>
+                        {% else %}
+                        <p>No successful trial has a finite reward. Any existing best-config TOML is from an earlier export.</p>
                         {% endif %}
                     </div>
 
+                    {% set case_index = loop.index0 %}
+                    {% for chart in summary.metric_charts %}
+                    {% set chart_id = "metric-chart-data-" ~ case_index ~ "-" ~ loop.index0 %}
+                    <div class="dse-box">
+                        <h3>{{ chart.metric }} by {{ chart.parameter }}</h3>
+                        <div class="chart-shell" hidden>
+                            <canvas class="js-metric-chart" data-chart-data-id="{{ chart_id }}" aria-label="{{ chart.metric }} by {{ chart.parameter }}"></canvas>
+                        </div>
+                        <script type="application/json" id="{{ chart_id }}">{{ chart | tojson }}</script>
+                        <details open>
+                            <summary>View data for {{ chart.metric }}</summary>
+                            <table class="space-table">
+                                <thead><tr><th>{{ chart.parameter }}</th><th>{{ chart.metric }}</th></tr></thead>
+                                <tbody>
+                                {% for point in chart.points %}
+                                    <tr><td>{{ point.x }}</td><td>{{ point.y }}</td></tr>
+                                {% endfor %}
+                                </tbody>
+                            </table>
+                        </details>
+                    </div>
+                    {% endfor %}
+
                     <div class="dse-box">
                         <h3>Reward Over Steps</h3>
-                        {% if summary.reward_chart_data %}
+                        {% if summary.reward_chart_data.rewards | reject('none') | list %}
                             <div class="chart-shell">
                                 <canvas
                                     class="js-reward-chart"
