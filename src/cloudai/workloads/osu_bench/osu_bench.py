@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, List, Optional, Union
 
 from pydantic import Field
@@ -110,7 +111,7 @@ class OSUBenchTestDefinition(TestDefinition):
             return JobStatusResult(is_successful=True)
 
         # Check for basic OSU benchmark output format
-        if "# Size" not in content:
+        if not re.search(r"# Size|(Avg Latency|Overall)\(us\)", content):
             return JobStatusResult(
                 is_successful=False,
                 error_message=(

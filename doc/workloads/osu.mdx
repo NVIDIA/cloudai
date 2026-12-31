@@ -67,6 +67,16 @@ test_template_name = "OSUBench"
     message_size = "1024"
 ```
 
+<Anchor id="results" />
+
+## Results
+
+CloudAI writes the measured values to `osu_bench.csv`. For latency benchmarks, `agent_metrics = ["default"]`
+or `["avg_lat"]` returns the mean of the `avg_lat` column over all message sizes.
+For non-blocking collectives, `avg_lat` is the communication time (`Pure Comm.(us)`), without the compute time
+that the benchmark adds.
+Barrier benchmarks print no message size, so their result is listed under size 0.
+
 <Anchor id="comparison-reports" />
 
 ## Comparison Reports
