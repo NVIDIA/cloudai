@@ -14,6 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
+import json
 import shlex
 from datetime import date
 from pathlib import Path
@@ -153,6 +155,92 @@ def strategy(slurm_system: SlurmSystem, test_run: TestRun) -> AIDynamoSlurmComma
     return AIDynamoSlurmCommandGenStrategy(slurm_system, test_run)
 
 
+def test_mp_server_command(strategy: AIDynamoSlurmCommandGenStrategy) -> None:
+    td = strategy.td
+    adapter = {"type": "nixl_native", "backend_params": {"label": "two words"}}
+    config = td.cmd_args.model_dump()
+    td.cmd_args = AIDynamoCmdArgs.model_validate(
+        {**config, "lmcache_mp": {"l2_adapters": [adapter, {"type": "fs"}], "server_args": ["--l1-size-gb", "4"]}}
+    )
+    args = strategy._gen_script_args(td)
+    assert "--mp-port 5555" in args
+    assert not any(arg.startswith(("--mp-coordinator-port", "--mp-p2p-port")) for arg in args)
+    command = json.loads((strategy.test_run.output_path / "lmcache-mp-server.json").read_text())
+    assert command[:4] == ["lmcache", "server", "--l1-size-gb", "4"]
+    assert command[command.index("--http-host") + 1] == "127.0.0.1"
+    assert [command[index + 1] for index, flag in enumerate(command) if flag == "--l2-adapter"] == [
+        adapter,
+        {"type": "fs"},
+    ]
+    assert "LMCACHE_CONFIG_FILE" not in strategy.final_env_vars
+    config_path = strategy.final_env_vars["LMCACHE_MP_CONFIG_FILE"]
+    assert isinstance(config_path, str)
+    assert config_path.endswith("/lmcache-mp-server.json")
+    run = strategy.test_run
+    assert not run.is_dse_job
+    assert not run.param_space
+    td.cmd_args.dynamo.decode_worker.args.tensor_parallel_size = [2, 4]
+    assert run.is_dse_job
+    assert len(run.all_combinations) == 2
+    for combination in run.all_combinations:
+        unrolled = cast(AIDynamoTestDefinition, run.apply_params_set(combination).test)
+        assert unrolled.cmd_args.lmcache_mp == td.cmd_args.lmcache_mp
+    with pytest.raises(ValueError, match="without legacy"):
+        AIDynamoCmdArgs.model_validate({**config, "lmcache": {}, "lmcache_mp": {}})
+
+
+def test_mp_worker_connector_wiring(strategy: AIDynamoSlurmCommandGenStrategy) -> None:
+    td = strategy.td
+    td.cmd_args = AIDynamoCmdArgs.model_validate({**td.cmd_args.model_dump(), "lmcache_mp": {"port": 17555}})
+
+    def rendered(role: str) -> dict:
+        flag = f"--{role}-args-kv-transfer-config "
+        (arg,) = [arg for arg in strategy._gen_script_args(td) if arg.startswith(flag)]
+        return json.loads(shlex.split(arg)[1])
+
+    default = {"kv_connector": "LMCacheMPConnector", "kv_role": "kv_both"}
+    assert rendered("decode") == {**default, "kv_connector_extra_config": {"lmcache.mp.port": 17555}}
+    handoff = {"kv_connector": "NixlConnector", "kv_role": "kv_both"}
+    children = [handoff, {**default, "kv_connector_extra_config": {"lmcache.mp.use_vmm_api": False}}]
+    config = {"kv_connector": "MultiConnector", "kv_connector_extra_config": {"connectors": children}}
+    td.cmd_args.dynamo.prefill_worker.args = WorkerBaseArgs.model_validate({"kv-transfer-config": json.dumps(config)})
+    td.cmd_args.dynamo.decode_worker.args = WorkerBaseArgs.model_validate({"kv-transfer-config": json.dumps(handoff)})
+    assert rendered("decode") == handoff
+    children[1]["kv_connector_extra_config"]["lmcache.mp.port"] = 17555
+    assert rendered("prefill") == config
+    for endpoint in ({"lmcache.mp.port": 1234}, {"lmcache.mp.server_urls": ["tcp://localhost:1234"]}):
+        custom = {**default, "kv_connector_extra_config": endpoint}
+        td.cmd_args.dynamo.decode_worker.args = WorkerBaseArgs.model_validate(
+            {"kv-transfer-config": json.dumps(custom)}
+        )
+        assert rendered("decode") == custom
+
+
+def test_mp_auto_metrics_exposes_only_http(strategy: AIDynamoSlurmCommandGenStrategy) -> None:
+    config = strategy.td.cmd_args.model_dump()
+    strategy.td.cmd_args = AIDynamoCmdArgs.model_validate(
+        {**config, "lmcache_mp": {}, "aiperf_phases": [{"name": "metrics", "args": {"server-metrics": "auto"}}]}
+    )
+    strategy._gen_script_args(strategy.td)
+    command = json.loads((strategy.test_run.output_path / "lmcache-mp-server.json").read_text())
+    assert command[command.index("--http-host") + 1] == "0.0.0.0"
+    assert command[command.index("--host") + 1] == "127.0.0.1"
+
+
+def test_mp_p2p_configuration(strategy: AIDynamoSlurmCommandGenStrategy) -> None:
+    config = strategy.td.cmd_args.model_dump()
+    strategy.td.cmd_args = AIDynamoCmdArgs.model_validate(
+        {**config, "lmcache_mp": {"p2p": True, "coordinator_port": 9100, "p2p_port": 9101}}
+    )
+    args = strategy._gen_script_args(strategy.td)
+    assert "--mp-coordinator-port 9100" in args
+    assert "--mp-p2p-port 9101" in args
+    command = json.loads((strategy.test_run.output_path / "lmcache-mp-server.json").read_text())
+    assert command[command.index("--http-host") + 1] == "0.0.0.0"
+    with pytest.raises(ValueError, match="ports must differ"):
+        AIDynamoCmdArgs.model_validate({**config, "lmcache_mp": {"p2p": True, "p2p_port": 9300}})
+
+
 def test_legacy_vllm_prefill_selector_is_not_combined_with_disaggregation_mode(
     strategy: AIDynamoSlurmCommandGenStrategy,
 ) -> None:
@@ -161,6 +249,7 @@ def test_legacy_vllm_prefill_selector_is_not_combined_with_disaggregation_mode(
 
     args = strategy._gen_script_args(td)
 
+    assert not any(arg.startswith("--mp-") for arg in args)
     assert '--prefill-cmd "python3 -m dynamo.vllm --is-prefill-worker"' in args
     assert not any(arg.startswith("--prefill-args-disaggregation-mode ") for arg in args)
     assert '--decode-args-disaggregation-mode "decode"' in args
@@ -321,6 +410,26 @@ def test_gen_startup_srun_command_runs_on_bare_metal_by_default(
     assert "--container-mounts=" not in command
     assert f"{strategy.test_run.output_path.absolute()}/runtime/" in command
     assert "/cloudai_run_results/runtime/" not in command
+
+
+@pytest.mark.parametrize("mp_first", [False, True])
+def test_single_sbatch_scopes_mp_config(slurm_system: SlurmSystem, test_run: TestRun, mp_first: bool) -> None:
+    mp_run = copy.deepcopy(test_run)
+    mp_run.name = "mp"
+    td = cast(AIDynamoTestDefinition, mp_run.test)
+    td.cmd_args = AIDynamoCmdArgs.model_validate({**td.cmd_args.model_dump(), "lmcache_mp": {}})
+    runs = [mp_run, test_run] if mp_first else [test_run, mp_run]
+    runner = SingleSbatchRunner(
+        "dry-run", slurm_system, TestScenario(name="mixed", test_runs=runs), slurm_system.output_path
+    )
+    script = runner.gen_sbatch_content()
+    before, first, second = script.split("\n(\n")
+    export = "export LMCACHE_MP_CONFIG_FILE="
+    assert export not in before
+    assert (export in first) == mp_first
+    assert (export in second) != mp_first
+    assert first.rstrip().endswith(")")
+    assert second.rstrip().endswith(")")
 
 
 def test_single_sbatch_includes_startup_srun_in_test_block(slurm_system: SlurmSystem, test_run: TestRun) -> None:

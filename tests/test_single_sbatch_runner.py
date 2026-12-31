@@ -333,12 +333,18 @@ def test_single_tr_block(sleep_tr: TestRun, slurm_system: SlurmSystem) -> None:
     block = runner.get_single_tr_block(sleep_tr)
 
     tdef = cast(SleepTestDefinition, sleep_tr.test)
-    assert block == (
-        f"srun -N1 "
-        f"--output={sleep_tr.output_path.absolute()}/stdout.txt "
-        f"--error={sleep_tr.output_path.absolute()}/stderr.txt "
-        f'--export=ALL --mpi=pmix -N{sleep_tr.num_nodes} bash -c "source {sleep_tr.output_path.absolute()}/env_vars.sh;'
-        f' sleep {tdef.cmd_args.seconds}"'
+    assert block.startswith("(\n")
+    assert "export GLOBAL_VAR=global_value\n" in block
+    assert "export LOCAL_VAR=local_value\n" in block
+    assert block.endswith(
+        (
+            f"srun -N1 "
+            f"--output={sleep_tr.output_path.absolute()}/stdout.txt "
+            f"--error={sleep_tr.output_path.absolute()}/stderr.txt "
+            f'--export=ALL --mpi=pmix -N{sleep_tr.num_nodes} bash -c "'
+            f"source {sleep_tr.output_path.absolute()}/env_vars.sh;"
+            f' sleep {tdef.cmd_args.seconds}"\n)'
+        )
     )
 
 

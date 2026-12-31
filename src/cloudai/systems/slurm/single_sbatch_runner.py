@@ -139,7 +139,7 @@ class SingleSbatchRunner(SlurmRunner):
             vboost_cmd = cmd_gen._enable_vboost_cmd().replace("srun ", f"srun {node_arg} ", 1)
             srun_cmd = f"{vboost_cmd}\n{srun_cmd}"
 
-        return srun_cmd
+        return "\n".join(["(", cmd_gen._format_env_vars(cmd_gen.final_env_vars), srun_cmd, ")"])
 
     def unroll_dse(self, tr: TestRun) -> Generator[TestRun, None, None]:
         params = EnvParams.from_test(tr.test)
@@ -153,12 +153,7 @@ class SingleSbatchRunner(SlurmRunner):
                 yield next_tr
 
     def get_global_env_vars(self) -> str:
-        vars: list[str] = ["export SLURM_JOB_MASTER_NODE=$(scontrol show hostname $SLURM_JOB_NODELIST | head -n 1)"]
-        tr = self.test_scenario.test_runs[0]
-        cmd_gen = cast(SlurmCommandGenStrategy, self.get_cmd_gen_strategy(self.system, tr))
-        for key, value in cmd_gen.final_env_vars.items():
-            vars.append(f"export {key}={value}")
-        return "\n".join(vars)
+        return "export SLURM_JOB_MASTER_NODE=$(scontrol show hostname $SLURM_JOB_NODELIST | head -n 1)"
 
     def gen_sbatch_content(self) -> str:
         content: list[str] = ["#!/bin/bash", *self.get_sbatch_directives(), ""]
@@ -170,7 +165,15 @@ class SingleSbatchRunner(SlurmRunner):
 
         tr = self.test_scenario.test_runs[0]
         if tr.pre_test:
-            content.append(self.add_pre_tests(tr.pre_test, tr))
+            first_strategy = cast(SlurmCommandGenStrategy, self.get_cmd_gen_strategy(self.system, tr))
+            content.extend(
+                [
+                    "(",
+                    first_strategy._format_env_vars(first_strategy.final_env_vars),
+                    self.add_pre_tests(tr.pre_test, tr),
+                    ") || exit $?",
+                ]
+            )
 
         for tr in self.all_trs:
             self.on_job_submit(tr)

@@ -92,6 +92,8 @@ class AIDynamoKubernetesJsonGenStrategy(JsonGenStrategy):
 
     def gen_json(self) -> Dict[Any, Any]:
         td = cast(AIDynamoTestDefinition, self.test_run.test)
+        if td.cmd_args.lmcache_mp is not None:
+            raise ValueError("lmcache_mp is only supported on Slurm")
         k8s_system = cast(KubernetesSystem, self.system)
         cni_networks = k8s_system.resolve_cni_networks()
 
