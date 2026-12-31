@@ -722,6 +722,7 @@ def test_run_removes_completed_job_from_tracking(sleep_tr: TestRun, slurm_system
                 "path": str(runner.scenario_root / tr.name),
                 "metrics": metrics,
                 "dse": None,
+                "codegen": None,
                 "runs": [
                     {
                         "path": str(tr.output_path.absolute()),

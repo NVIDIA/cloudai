@@ -26,8 +26,18 @@ import pytest
 
 import cloudai.models.output
 from cloudai.configurator.env_params import EnvParams, EnvParamSpec
-from cloudai.core import CloudAIGymEnv, JobSubmissionError, RewardOverrides, Runner, TestRun
-from cloudai.handlers import handle_dse_job
+from cloudai.core import (
+    BaseAgent,
+    BaseAgentConfig,
+    CloudAIGymEnv,
+    JobSubmissionError,
+    Registry,
+    RewardOverrides,
+    Runner,
+    TestRun,
+)
+from cloudai.handlers import execute_experiment, handle_dse_job
+from cloudai.systems.standalone import StandaloneRunner, StandaloneSystem
 from tests.configurator.probe import (
     ProbeAgent,
     ScriptedRunner,
@@ -49,6 +59,78 @@ def probe_env(system: ScriptedSystem, x: list[int], max_parallelism: int, **kwar
     test_run = probe_test_run(x, **kwargs)
     runner = dse_runner(system, ScriptedRunner, test_run)
     return CloudAIGymEnv(test_run, runner.runner, rewards=RewardOverrides(), max_parallelism=max_parallelism)
+
+
+def test_codegen_uses_shared_loop_and_records_best_commit(tmp_path, codegen_repo, monkeypatch):
+    system = StandaloneSystem(
+        name="local", install_path=tmp_path / "install", output_path=tmp_path / "output", monitor_interval=0.01
+    )
+    repo, git = codegen_repo
+    baseline = repo.commit
+    feedback = []
+
+    class CommitAgent(BaseAgent):
+        supports_code_mutations = True
+
+        def __init__(self, env, config):
+            super().__init__(env, config)
+            self.max_steps = 3
+            self.proposed = 0
+
+        @staticmethod
+        def get_config_class():
+            return BaseAgentConfig
+
+        def configure(self, config):
+            pass
+
+        def select_action(self, observation=None):
+            self.proposed += 1
+            if self.proposed == 2:
+                (repo.installed_path / "kernel.py").write_text("value = 2\n")
+                git("add", "kernel.py")
+                git("commit", "-m", "candidate")
+            return self.proposed, {"git_commits": {repo.url: git("rev-parse", "HEAD")}}
+
+        def update_policy(self, _feedback):
+            feedback.append(_feedback)
+
+    monkeypatch.setitem(Registry().agents_map, "test_codegen", CommitAgent)
+    tr = probe_test_run([1], agent="test_codegen", agent_steps=3, git_repos=[repo], duration=0.01)
+    tr.test.cmd_args.x = 1
+    runner = dse_runner(system, StandaloneRunner, tr)
+    assert execute_experiment(runner, [])
+
+    assert [result["status"] for result in feedback] == ["completed", "completed", "cached"]
+    output = runner.runner.experiment_output.snapshot().tests[0]
+    assert len(output.runs) == 2
+    assert output.dse is None
+    assert output.codegen is not None
+    assert output.codegen.best_commits == {repo.url: baseline}
+    assert output.codegen.best_step == 1
+    assert feedback[1]["action"]["git_commits"][repo.url] != baseline
+    assert repo.commit == baseline
+
+
+def test_codegen_rejects_bad_mutation_and_returns_evaluation_error(system, codegen_repo):
+    repo, git = codegen_repo
+    tr = probe_test_run([1], git_repos=[repo], failing_with_metric_x=[1])
+    tr.test.cmd_args.x = 1
+    runner = dse_runner(system, ScriptedRunner, tr)
+    env = CloudAIGymEnv(tr, runner.runner, rewards=RewardOverrides())
+    action = {"git_commits": {repo.url: repo.commit}}
+    results = env.evaluate_batch([(1, action)])
+    assert results[0].status == "failed"
+    assert results[0].as_feedback()["error_message"] == "probe x=1 failed"
+    assert env.get_cached_trajectory_result(action, {}) is None
+
+    (repo.installed_path / "evaluate.py").write_text("changed\n")
+    git("add", "evaluate.py")
+    git("commit", "-m", "invalid mutation")
+    result = env.evaluate_batch([(2, {"git_commits": {repo.url: git("rev-parse", "HEAD")}})])[0]
+    assert result.status == "rejected"
+    assert "protected file" in result.as_feedback()["error_message"]
+    assert system.events == [("submit", 1), ("fail", 1)]
 
 
 def test_free_slot_is_refilled_before_waiting_and_waiting_uses_the_monitor_interval(

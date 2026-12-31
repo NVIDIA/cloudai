@@ -131,6 +131,7 @@ def test_experiment_output_preserves_runs_and_finalizes_failure(
                     "best_config": {"algorithm": "first"},
                     "best_step": 1,
                 },
+                "codegen": None,
             },
             {
                 "id": "interrupted",
@@ -154,6 +155,7 @@ def test_experiment_output_preserves_runs_and_finalizes_failure(
                     }
                 ],
                 "dse": None,
+                "codegen": None,
             },
             {
                 "id": "not-started",
@@ -164,6 +166,7 @@ def test_experiment_output_preserves_runs_and_finalizes_failure(
                 "metrics": [],
                 "runs": [],
                 "dse": None,
+                "codegen": None,
             },
         ],
     }

@@ -16,13 +16,71 @@
 
 from pathlib import Path
 from subprocess import CompletedProcess
-from typing import Iterator
+from typing import Callable, Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from cloudai.core import BaseInstaller, GitRepo, InstallStatusResult, TestDefinition
 from cloudai.models.scenario import TestRunModel
+
+
+@pytest.mark.parametrize("name", ["../escape.py", "/absolute.py", "./kernel.py", ".git/config", "a/../kernel.py"])
+def test_editable_repo_rejects_invalid_file_paths(name: str):
+    with pytest.raises(ValidationError, match="file path"):
+        GitRepo(url="./repo", commit="a" * 40, editable=True, modifiable_files=[name])
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({"editable": True}, "allowlist"),
+        ({"modifiable_files": ["kernel.py"]}, "editable=true"),
+        ({"editable": True, "modifiable_files": ["kernel.py"], "commit": "main"}, "baseline"),
+    ],
+)
+def test_editable_repo_requires_explicit_policy_and_baseline(kwargs, message):
+    with pytest.raises(ValidationError, match=message):
+        GitRepo.model_validate({"url": "./repo", "commit": "a" * 40, **kwargs})
+
+
+def test_candidate_preserves_baseline_and_mount(codegen_repo: tuple[GitRepo, Callable[..., str]]):
+    repo, git = codegen_repo
+    assert repo.installed_path is not None
+    baseline, mount, name = repo.commit, repo.container_mount, repo.repo_name
+    (repo.installed_path / "kernel.py").write_text("value = 2\n")
+    git("add", "kernel.py")
+    git("commit", "-m", "candidate")
+    candidate = git("rev-parse", "HEAD")
+
+    repo.validate_candidate(candidate)
+    assert repo._verify_commit(baseline, repo.installed_path).success
+    assert (repo.commit, repo.container_mount, repo.repo_name) == (baseline, mount, name)
+    with pytest.raises(ValueError, match="not checked out"):
+        repo.validate_candidate(baseline)
+    with pytest.raises(ValueError, match="full Git commit"):
+        repo.validate_candidate("HEAD")
+
+
+@pytest.mark.parametrize("name", ["evaluate.py", "new.py"])
+def test_candidate_rejects_protected_changes(codegen_repo, name):
+    repo, git = codegen_repo
+    # Frozen files take precedence even when explicitly allowed.
+    repo.modifiable_files.append("evaluate.py")
+    (repo.installed_path / name).write_text("changed\n")
+    git("add", name)
+    git("commit", "-m", "protected change")
+    with pytest.raises(ValueError, match=f"protected file: {name}"):
+        repo.validate_candidate(git("rev-parse", "HEAD"))
+
+
+@pytest.mark.parametrize("name", ["kernel.py", "untracked.py"])
+def test_candidate_rejects_uncommitted_changes(codegen_repo, name):
+    repo, _ = codegen_repo
+    (repo.installed_path / name).write_text("changed\n")
+    with pytest.raises(ValueError, match="uncommitted"):
+        repo.validate_candidate(repo.commit)
 
 
 @pytest.fixture

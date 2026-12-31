@@ -77,7 +77,10 @@ class TestLoadTestTuns:
             assert tr.step == 0
             assert tr.output_path == slurm_system.output_path / benchmark_tr.name / str(i)
 
-    def test_load_test_runs_dse_sorted(self, slurm_system: SlurmSystem, dse_tr: TestRun) -> None:
+    @pytest.mark.parametrize("codegen", [False, True])
+    def test_load_test_runs_dse_sorted(self, slurm_system: SlurmSystem, dse_tr: TestRun, codegen_repo, codegen) -> None:
+        if codegen:
+            dse_tr.test.git_repos = [codegen_repo[0]]
         reporter = PerTestReporter(
             slurm_system,
             TestScenario(name="test_scenario", test_runs=[dse_tr]),

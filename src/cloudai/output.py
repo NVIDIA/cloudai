@@ -107,6 +107,20 @@ class ExperimentOutput:
         test.dse = cloudai.models.output.DSE(space=space)
         test.metrics = []
 
+    def update_codegen(self, test_id: str, candidates: list[tuple[int, dict[str, str]]]) -> None:
+        """Publish the highest ranked source candidate with a successful recorded run."""
+        test = next((test for test in self.experiment.tests if test.id == test_id), None)
+        if test is None:
+            raise KeyError(f"Unknown experiment test: {test_id}")
+        completed_runs = {run.step: run for run in test.runs if run.status == "completed"}
+        test.codegen = cloudai.models.output.Codegen()
+        test.metrics = []
+        for step, commits in candidates:
+            if step in completed_runs:
+                test.codegen = cloudai.models.output.Codegen(best_step=step, best_commits=commits)
+                test.metrics = [metric.model_copy(deep=True) for metric in completed_runs[step].metrics]
+                return
+
     def snapshot(self) -> cloudai.models.output.Experiment:
         """Return an independent snapshot without finalizing the experiment."""
         full = self.experiment.model_copy(deep=True)
@@ -146,7 +160,7 @@ class ExperimentOutput:
                 if run.status in ("pending", "running"):
                     run.status = "unknown"
             self._update_test_status(test)
-            if test.dse is None:
+            if test.dse is None and test.codegen is None:
                 test.metrics = self._single_run_metrics(test)
         if status == "completed":
             statuses = {test.status for test in self.experiment.tests}

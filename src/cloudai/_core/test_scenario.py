@@ -144,16 +144,20 @@ class TestRun:
         return report(system, self).get_metric(metric)
 
     @property
+    def is_codegen_job(self) -> bool:
+        return self.test.is_codegen_job
+
+    @property
     def is_dse_job(self) -> bool:
-        return self.test.is_dse_job or isinstance(self.num_nodes, list)
+        return not self.is_codegen_job and (self.test.is_dse_job or isinstance(self.num_nodes, list))
 
     @property
     def is_domain_randomization_active(self) -> bool:
         """
         Whether this run will actually env-sample (domain-randomize) per trial.
 
-        True only when domain randomization is declared (``env_params`` present), the run is a DSE
-        job (so a per-trial loop exists - including a ``num_nodes`` sweep), and the agent opts into
+        True only when domain randomization is declared (``env_params`` present), the run is a search
+        job (DSE or codegen, including a ``num_nodes`` sweep), and the agent opts into
         sampling. An unknown agent is treated as opted-in so the dedicated agent-resolution error
         surfaces instead of this one.
         """
@@ -162,7 +166,7 @@ class TestRun:
 
         registry = Registry()
         agent = registry.get_agent(self.test.agent) if registry.has_agent(self.test.agent) else None
-        return self.is_dse_job and (agent is None or agent.supports_variable_environment)
+        return (self.is_dse_job or self.is_codegen_job) and (agent is None or agent.supports_variable_environment)
 
     @property
     def nnodes(self) -> int:

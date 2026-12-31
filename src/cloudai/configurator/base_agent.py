@@ -72,6 +72,7 @@ class BaseAgent(ABC):
     # False so env_params declared for an agent that cannot handle a varying env are rejected rather
     # than silently ignored.
     supports_variable_environment: bool = False
+    supports_code_mutations: bool = False
 
     def __init__(self, env: BaseGym, config: BaseAgentConfig):
         """

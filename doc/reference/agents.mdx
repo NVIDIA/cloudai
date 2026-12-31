@@ -68,6 +68,57 @@ DSE step. Grid search stops when it exhausts its combinations, even if the retry
 Single-sbatch DSE supports only `grid_search` and precomputes its combinations. It rejects an explicitly
 configured retry limit; omit `max_consecutive_rejected_proposals` in that mode.
 
+<Anchor id="codegen-trials" />
+
+## Codegen trials
+
+Codegen reuses the agent trial loop, runner, metrics, rewards, and trajectory. A workload is classified as
+codegen when any entry in `git_repos` has `editable = true`; no configuration sweep is required.
+Existing benchmark and configuration-search behavior is unchanged when repositories are not editable.
+
+```toml
+[[git_repos]]
+url = "https://github.com/example/research.git"
+commit = "0123456789abcdef0123456789abcdef01234567" # replace with the full baseline commit
+mount_as = "/workspace/research"
+editable = true
+modifiable_files = ["src/kernel.py"]
+frozen_files = ["evaluate.py"]
+```
+
+`modifiable_files` is an explicit allowlist of exact, normalized repository-relative file paths; glob patterns
+are not expanded. Other files are protected, and `frozen_files` takes precedence over the allowlist.
+The baseline must be a full Git commit hash. Editable repository URLs must be unique within a workload.
+
+Supply a registered agent with `supports_code_mutations = True`. The default `grid_search` agent does not
+generate code. An agent edits and commits its candidate in the installed repository, checks it out, and proposes:
+
+```python
+trial_index, {"git_commits": {repository_url: full_candidate_commit_hash}}
+```
+
+Every proposal must identify all editable repositories. Core verifies the current HEAD, requires a clean
+checkout (including nonignored untracked files), and checks the complete diff against the configured baseline
+before evaluation. Invalid candidates return rejected feedback with `error_message`. The agent owns mutation,
+commit creation, parent selection, and keep/discard decisions; core does not checkout or reset source.
+Existing `installed_path` and `mount_as` values continue to select the host and container execution paths.
+Installation checks preserve an editable checkout as long as the configured baseline commit remains available.
+
+Initially, codegen requires scalar workload parameters and `num_nodes`, `max_parallelism = 1`, and a scenario
+containing only codegen cases. Single-sbatch execution is unsupported. The agent must keep the mounted checkout
+unchanged until evaluation finishes, and separate experiments must not concurrently edit the same installation.
+File-policy validation checks Git-tracked changes; it is not a process sandbox.
+Fields declared in `env_params` can still be sampled per trial by agents with `supports_variable_environment = True`.
+
+Workloads retain ownership of build steps, correctness checks, timeouts, execution commands, and metric extraction.
+Compiled workloads must rebuild the candidate before measurement. Agent trial feedback includes evaluation
+`error_message` and `output_path` for diagnostics. Successful evaluations are cached by the complete commit proposal
+and sampled environment values; failed codegen evaluations are retried rather than reused.
+
+`TestDefinition.prepare_trial(tr, action, env_params)` is the proposal-preparation extension point. Its default
+implementation preserves configuration application for DSE and validates commit proposals for codegen. Extensions
+can customize preparation while reusing the evaluation loop.
+
 <Anchor id="dse-parameter-exclusions" />
 
 ## DSE Parameter Exclusions

@@ -155,6 +155,29 @@ class TestDefinition(BaseModel, ABC):
     def constraint_check(self, tr: TestRun, system: Optional[System]) -> bool:
         return True
 
+    def prepare_trial(self, tr: TestRun, action: dict[str, Any], env_params: dict[str, Any]) -> TestRun:
+        """Apply a proposal before evaluation; extensions may override trial preparation."""
+        if not self.is_codegen_job:
+            return tr.apply_params_set(action, env_params=env_params)
+        repos = {repo.url: repo for repo in self.git_repos if repo.editable}
+        commits = action.get("git_commits")
+        if set(action) != {"git_commits"} or not isinstance(commits, dict) or set(commits) != set(repos):
+            raise ValueError("Codegen proposals require git_commits mapping every editable repository URL to a commit.")
+        for url, repo in repos.items():
+            repo.validate_candidate(commits[url])
+        return tr.apply_params_set({}, env_params=env_params)
+
+    @model_validator(mode="after")
+    def validate_editable_repositories(self) -> Self:
+        urls = [repo.url for repo in self.git_repos if repo.editable]
+        if len(urls) != len(set(urls)):
+            raise ValueError("Editable repository URLs must be unique within a workload.")
+        return self
+
+    @property
+    def is_codegen_job(self) -> bool:
+        return any(repo.editable for repo in self.git_repos)
+
     def is_env_sampled(self, cmd_args_path: str) -> bool:
         """Whether a cmd_args field is env-sampled (env draws it per trial, not the agent)."""
         return cmd_args_path in self.env_params
@@ -166,6 +189,9 @@ class TestDefinition(BaseModel, ABC):
 
     @property
     def is_dse_job(self) -> bool:
+        if self.is_codegen_job:
+            return False
+
         def check_dict(d: dict, parent_key: str = "", skip_env_params: bool = False) -> bool:
             if isinstance(d, dict):
                 for key, value in d.items():
