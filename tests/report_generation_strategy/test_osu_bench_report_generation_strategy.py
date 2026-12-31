@@ -21,6 +21,7 @@ import pytest
 
 from cloudai.core import METRIC_ERROR, TestRun
 from cloudai.systems.slurm import SlurmSystem
+from cloudai.workloads.osu_bench import OSUBenchCmdArgs, OSUBenchTestDefinition
 from cloudai.workloads.osu_bench.report_generation_strategy import (
     OSUBenchReportGenerationStrategy,
     extract_osu_bench_data,
@@ -64,6 +65,116 @@ OSU_MULTI_LAT = """\
 16                      1.87
 32                      2.01
 """
+
+
+OSU_LATENCY_BEFORE_7_4 = """\
+# OSU MPI Latency Test v7.3
+# Size          Latency (us)
+# Datatype: MPI_CHAR.
+1                       1.51
+2                       0.56
+"""
+
+OSU_PUT_LATENCY = """\
+# OSU MPI_Put Latency Test v7.5.3
+# Window creation: MPI_Win_allocate
+# Synchronization: MPI_Win_flush
+# Datatype: MPI_CHAR.
+# Size          Latency (us)
+1                       0.62
+2                       0.64
+"""
+
+OSU_IALLREDUCE_FULL = """\
+# OSU MPI Non-blocking Allreduce Latency Test v7.5.3
+# Overall = Coll. Init + Compute + MPI_Test + MPI_Wait
+
+# Datatype: MPI_INT.
+# Size           Overall(us)       Compute(us)    Coll. Init(us)      MPI_Test(us)      MPI_Wait(us)\
+    Pure Comm.(us)     Min Comm.(us)     Max Comm.(us)        Overlap(%)
+4                       4.56              3.29              0.50              0.00              0.58\
+              2.72              2.27              3.17             53.16
+8                       4.39              3.01              0.57              0.00              0.61\
+              2.23              1.72              2.74             38.29
+"""
+
+OSU_IALLREDUCE = """\
+# OSU MPI Non-blocking Allreduce Latency Test v7.5.3
+# Overall = Coll. Init + Compute + MPI_Test + MPI_Wait
+
+# Datatype: MPI_INT.
+# Size           Overall(us)       Compute(us)    Pure Comm.(us)        Overlap(%)
+4                       4.56              3.29              2.72             53.16
+"""
+
+OSU_BARRIER = """\
+
+# OSU MPI Barrier Latency Test v7.5.3
+# Avg Latency(us)   Min Latency(us)   Max Latency(us)  Iterations
+             2.08              2.02              2.15          20
+"""
+
+OSU_IBARRIER_WITHOUT_HASH = """\
+
+# OSU MPI Non-blocking Barrier Latency Test v5.9
+# Overall = Coll. Init + Compute + MPI_Test + MPI_Wait
+
+       Overall(us)       Compute(us)    Pure Comm.(us)        Overlap(%)
+              8.51              4.84              3.23              0.00
+"""
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        pytest.param(OSU_LATENCY_BEFORE_7_4, [(1, 1.51), (2, 0.56)], id="latency-before-7.4"),
+        pytest.param(OSU_PUT_LATENCY, [(1, 0.62), (2, 0.64)], id="one-sided"),
+        pytest.param(OSU_IALLREDUCE_FULL, [(4, 2.72), (8, 2.23)], id="non-blocking-full"),
+        pytest.param(OSU_IALLREDUCE, [(4, 2.72)], id="non-blocking"),
+        pytest.param(OSU_BARRIER, [(0, 2.08)], id="barrier"),
+        pytest.param(OSU_IBARRIER_WITHOUT_HASH, [(0, 3.23)], id="non-blocking-barrier"),
+        pytest.param(OSU_BARRIER + "2 total processes killed\n", [(0, 2.08)], id="barrier-with-trailing-line"),
+    ],
+)
+def test_osu_latency_formats(
+    output: str, expected: list[tuple[int, float]], tmp_path: Path, slurm_system: SlurmSystem
+) -> None:
+    (tmp_path / "stdout.txt").write_text(output)
+    tr = TestRun(name="osu", test=Mock(), num_nodes=2, nodes=[], output_path=tmp_path)
+    strategy = OSUBenchReportGenerationStrategy(slurm_system, tr)
+
+    df = extract_osu_bench_data(tmp_path / "stdout.txt")
+
+    assert list(df.itertuples(index=False, name=None)) == expected
+    assert strategy.can_handle_directory()
+    assert strategy.get_metric("default") == pytest.approx(sum(value for _, value in expected) / len(expected))
+
+
+def test_osu_multiple_bandwidth_without_message_rate(tmp_path: Path) -> None:
+    stdout = tmp_path / "stdout.txt"
+    stdout.write_text("# Size                  MB/s\n1                       2.36\n")
+
+    df = extract_osu_bench_data(stdout)
+
+    assert df.to_dict("list") == {"size": [1], "mb_sec": [2.36]}
+
+
+@pytest.mark.parametrize(
+    ("benchmark", "output", "successful"),
+    [
+        ("osu_barrier", OSU_BARRIER, True),
+        ("osu_ibarrier", OSU_IBARRIER_WITHOUT_HASH, True),
+        ("osu_allgather", OSU_ALLGATHER_LAT, True),
+        ("osu_barrier", "srun: error: node01: task 0: Segmentation fault\n", False),
+    ],
+)
+def test_was_run_successful(benchmark: str, output: str, successful: bool, tmp_path: Path) -> None:
+    (tmp_path / "stdout.txt").write_text(output)
+    cmd_args = OSUBenchCmdArgs(docker_image_url="url", benchmarks_dir="/osu", benchmark=benchmark)
+    test = OSUBenchTestDefinition(name="osu", description="osu", test_template_name="OSUBench", cmd_args=cmd_args)
+    tr = TestRun(name="osu", test=test, num_nodes=2, nodes=[], output_path=tmp_path)
+
+    assert test.was_run_successful(tr).is_successful is successful
 
 
 def test_osu_multiple_bandwidth_message_rate_parsing(tmp_path: Path) -> None:

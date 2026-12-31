@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import logging
 import re
-from enum import Enum
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -30,74 +29,36 @@ if TYPE_CHECKING:
     import pandas as pd
 
 
-class BenchmarkType(Enum):
-    """Type of benchmark to extract data from."""
-
-    BANDWIDTH = 0
-    """Bandwidth benchmark."""
-
-    MULTIPLE_BANDWIDTH = 1
-    """Multiple bandwidth benchmark."""
-
-    LATENCY = 2
-    """Latency benchmark."""
-
-
-HEADERS = {
-    BenchmarkType.LATENCY: (
-        r"#\s*Size\s+Avg Latency\(us\)"
-        r"(?:\s+Min Latency\(us\)\s+Max Latency\(us\)\s+Iterations)?"
-    ),
-    BenchmarkType.MULTIPLE_BANDWIDTH: r"#\s*Size\s+MB/s\s+Messages/s",
-    BenchmarkType.BANDWIDTH: r"#\s*Size\s+Bandwidth\s*\(MB/s\)",
+COLUMNS = {
+    "Size": "size",
+    "Bandwidth (MB/s)": "mb_sec",
+    "MB/s": "mb_sec",
+    "Messages/s": "messages_sec",
+    "Avg Latency(us)": "avg_lat",
+    "Latency (us)": "avg_lat",
+    "Pure Comm.(us)": "avg_lat",
 }
 
 
-def _detect_benchmark_type(line: str) -> BenchmarkType | None:
-    for b_type, header in HEADERS.items():
-        if re.match(header, line):
-            return b_type
+def _parse_header(line: str) -> dict[str, int]:
+    """Return the position of each known column, or an empty dict if the line has no metric column."""
+    names = re.split(r"\s{2,}", line.strip().removeprefix("#").strip())
+    positions = {COLUMNS[name]: index for index, name in enumerate(names) if name in COLUMNS}
+    return positions if positions.keys() - {"size"} else {}
 
-    return None
 
+def _parse_data_row(line: str, positions: dict[str, int]) -> dict[str, float] | None:
+    """
+    Return the values of the known columns, or None if the line is not a data row.
 
-def _parse_data_row(parts: list[str], benchmark_type: BenchmarkType) -> list[str] | None:
-    if len(parts) < 2:
-        return None
-
+    Barrier benchmarks send no data and print no size, so their size is 0.
+    """
+    parts = line.split()
     try:
-        int(parts[0])  # message size
-    except ValueError:
+        size = int(parts[positions["size"]]) if "size" in positions else 0
+        return {"size": size} | {name: float(parts[index]) for name, index in positions.items() if name != "size"}
+    except (IndexError, ValueError):
         return None
-
-    # Append row data based on benchmark type.
-    if benchmark_type == BenchmarkType.MULTIPLE_BANDWIDTH:
-        if len(parts) >= 3:
-            try:
-                float(parts[1])  # MB/s
-                float(parts[2])  # Messages/s
-            except ValueError:
-                return None
-            # size, MB/s, Messages/s
-            return [parts[0], parts[1], parts[2]]
-        return None
-
-    # BANDWIDTH and LATENCY: both use size + one value; column names in _columns_for_type
-    try:
-        float(parts[1])  # metric value
-    except ValueError:
-        return None
-    return [parts[0], parts[1]]
-
-
-def _columns_for_type(benchmark_type: BenchmarkType) -> list[str]:
-    if benchmark_type == BenchmarkType.MULTIPLE_BANDWIDTH:
-        return ["size", "mb_sec", "messages_sec"]
-
-    if benchmark_type == BenchmarkType.BANDWIDTH:
-        return ["size", "mb_sec"]
-
-    return ["size", "avg_lat"]
 
 
 @cache
@@ -106,35 +67,23 @@ def extract_osu_bench_data(stdout_file: Path) -> pd.DataFrame:
         logging.debug(f"{stdout_file} not found")
         return lazy.pd.DataFrame()
 
-    data: list[list[str]] = []
-    benchmark_type: BenchmarkType | None = None
+    data: list[dict[str, float]] = []
+    positions: dict[str, int] = {}
 
     for line in stdout_file.read_text().splitlines():
-        if benchmark_type is None:
-            benchmark_type = _detect_benchmark_type(line)
-            continue
-
-        if row := _parse_data_row(line.split(), benchmark_type):
+        if not positions:
+            positions = _parse_header(line)
+        elif row := _parse_data_row(line, positions):
             data.append(row)
+            if "size" not in positions:
+                break
 
-    if benchmark_type is None:
+    if not positions:
         return lazy.pd.DataFrame()
 
-    columns = _columns_for_type(benchmark_type)
-    df = lazy.pd.DataFrame(data, columns=lazy.pd.Index(columns))
-
-    df["size"] = df["size"].astype(int)
-
-    if "mb_sec" in df.columns:
-        df["mb_sec"] = df["mb_sec"].astype(float)
-
-    if "messages_sec" in df.columns:
-        df["messages_sec"] = df["messages_sec"].astype(float)
-
-    if "avg_lat" in df.columns:
-        df["avg_lat"] = df["avg_lat"].astype(float)
-
-    return df
+    metrics = [name for name in positions if name != "size"]
+    df = lazy.pd.DataFrame(data, columns=lazy.pd.Index(["size", *metrics]))
+    return df.astype({"size": int, **dict.fromkeys(metrics, float)})
 
 
 class OSUBenchReportGenerationStrategy(ReportGenerationStrategy):
