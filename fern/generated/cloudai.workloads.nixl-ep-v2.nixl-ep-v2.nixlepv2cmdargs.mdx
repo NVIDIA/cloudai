@@ -1,0 +1,21 @@
+<Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs" />
+
+### `NixlEPV2CmdArgs`
+
+EPv2 driver arguments; additional fields pass through as CLI options.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.docker_image_url" />`docker_image_url` | `str` | Required |  |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.elastic_script" />`elastic_script` | `str` | `'/workspace/nixl/runtime/ep/tests/elastic/test_elastic_ep.py'` |  |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.python_executable" />`python_executable` | `str` | `'python3'` |  |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.num_processes_per_node" />`num_processes_per_node` | `int \| list[int]` | `4` | Physical GPU slots per allocated node. |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.plan" />`plan` | `str \| list[str]` | Required | JSON list of active public rank IDs for each phase. |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.max_scaleout_ranks" />`max_scaleout_ranks` | `int \| list[int]` | `1` |  |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.max_scaleup_ranks" />`max_scaleup_ranks` | `int \| list[int]` | `0` | Declared positions per NVLink domain; 0 derives from plan IDs. |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.store_port" />`store_port` | `int` | `8361` |  Constraints: `Ge(ge=1)`, `Le(le=65535)`. |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.benchmark" />`benchmark` | `bool \| list[bool]` | `False` |  |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.kineto" />`kineto` | `bool \| list[bool]` | `False` |  |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.skip_perf_test" />`skip_perf_test` | `bool \| list[bool]` | `False` |  |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.perf_phases" />`perf_phases` | `str \| list[str]` | `''` |  |
+| <Anchor id="cloudai.workloads.nixl_ep_v2.nixl_ep_v2.NixlEPV2CmdArgs.dtype" />`dtype` | `Literal['bf16', 'fp8', 'nvfp4'] \| list[Literal['bf16', 'fp8', 'nvfp4']]` | `'bf16'` |  |

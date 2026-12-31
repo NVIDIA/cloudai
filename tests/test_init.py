@@ -92,6 +92,11 @@ from cloudai.workloads.nixl_bench import (
     NIXLBenchTestDefinition,
 )
 from cloudai.workloads.nixl_ep import NixlEPComparisonReport, NixlEPSlurmCommandGenStrategy, NixlEPTestDefinition
+from cloudai.workloads.nixl_ep_v2 import (
+    NixlEPV2ComparisonReport,
+    NixlEPV2SlurmCommandGenStrategy,
+    NixlEPV2TestDefinition,
+)
 from cloudai.workloads.nixl_kvbench import NIXLKVBenchSlurmCommandGenStrategy, NIXLKVBenchTestDefinition
 from cloudai.workloads.nixl_perftest import NixlPerftestSlurmCommandGenStrategy, NixlPerftestTestDefinition
 from cloudai.workloads.osu_bench import (
@@ -169,6 +174,7 @@ CMD_GEN_STRATEGIES = {
     (SlurmSystem, AIDynamoTestDefinition): AIDynamoSlurmCommandGenStrategy,
     (SlurmSystem, BashCmdTestDefinition): BashCmdCommandGenStrategy,
     (SlurmSystem, NixlEPTestDefinition): NixlEPSlurmCommandGenStrategy,
+    (SlurmSystem, NixlEPV2TestDefinition): NixlEPV2SlurmCommandGenStrategy,
     (SlurmSystem, NixlPerftestTestDefinition): NixlPerftestSlurmCommandGenStrategy,
     (SlurmSystem, NIXLKVBenchTestDefinition): NIXLKVBenchSlurmCommandGenStrategy,
     (SlurmSystem, OSUBenchTestDefinition): OSUBenchSlurmCommandGenStrategy,
@@ -249,7 +255,7 @@ def test_installers():
 
 def test_definitions():
     test_defs = Registry().test_definitions_map
-    assert len(test_defs) == 29
+    assert len(test_defs) == 30
     for tdef in [
         ("UCCTest", UCCTestDefinition),
         ("DDLBTest", DDLBTestDefinition),
@@ -271,6 +277,7 @@ def test_definitions():
         ("AIDynamo", AIDynamoTestDefinition),
         ("BashCmd", BashCmdTestDefinition),
         ("NixlEP", NixlEPTestDefinition),
+        ("NixlEPV2", NixlEPV2TestDefinition),
         ("NixlPerftest", NixlPerftestTestDefinition),
         ("NIXLKVBench", NIXLKVBenchTestDefinition),
         ("Aiconfigurator", AiconfiguratorTestDefinition),
@@ -298,6 +305,7 @@ def test_scenario_reports():
         "s3",
         "nixl_bench_summary",
         "nixl_ep_comparison",
+        "nixl_ep_v2_comparison",
         "nccl_comparison",
         "osu_bench_comparison",
         "ai_dynamo_comparison",
@@ -316,6 +324,7 @@ def test_scenario_reports():
         S3UploadReporter,
         NIXLBenchComparisonReport,
         NixlEPComparisonReport,
+        NixlEPV2ComparisonReport,
         NcclComparisonReport,
         OSUBenchComparisonReport,
         AIDynamoComparisonReport,
@@ -338,6 +347,7 @@ def test_report_configs():
         "s3",
         "nixl_bench_summary",
         "nixl_ep_comparison",
+        "nixl_ep_v2_comparison",
         "nccl_comparison",
         "osu_bench_comparison",
         "ai_dynamo_comparison",

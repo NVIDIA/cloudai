@@ -131,6 +131,9 @@ navigation:
     - page: NIXL EP
       path: ../doc/workloads/nixl-ep.mdx
       slug: workloads/nixl-ep
+    - page: NIXL EPv2
+      path: ../doc/workloads/nixl-ep-v2.mdx
+      slug: workloads/nixl-ep-v2
     - page: NIXL KVBench
       path: ../doc/workloads/nixl-kvbench.mdx
       slug: workloads/nixl-kvbench

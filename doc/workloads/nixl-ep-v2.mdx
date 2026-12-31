@@ -1,0 +1,115 @@
+Run the NIXL EPv2 elastic example with correctness checks and optional performance measurements.
+The `NixlEPV2` workload supports Slurm. Use [`NixlEP`](/workloads/nixl-ep) for the EPv1 example.
+
+## Run an elastic plan
+
+Supply a container containing a compatible NIXL EPv2 runtime and its `test_elastic_ep.py` driver.
+The driver must support the coordinator options `--master-ip` and `--master-port`, public rank IDs,
+and `--save-output` with JSON schema version 2. Check its CUDA, PyTorch, JIT toolkit, RDMA header,
+and GPU requirements when preparing the image. Set `elastic_script` to its path inside your image.
+
+Match the runtime's JIT symbol parser to the CUDA tools in the image. Runtime revisions expecting
+`cuobjdump` labels `STT_FUNC` and `STO_ENTRY` need an updated parser or a tool-output compatibility adapter
+with CUDA 13.5, which emits `FUNC` and `ENTRY`. Supply image-specific adapters through container mounts.
+
+This scenario reserves four GPU slots on each of two nodes. The plan contracts to ranks 4–7, then rejoins all eight.
+
+```toml
+name = "epv2-elastic"
+
+[[Tests]]
+id = "epv2.shrink-rejoin"
+num_nodes = 2
+time_limit = "00:15:00"
+name = "epv2-shrink-rejoin"
+description = "EPv2 correctness across worker departure and rejoin"
+test_template_name = "NixlEPV2"
+
+[Tests.cmd_args]
+docker_image_url = "/shared/images/nixl-ep-v2.sqsh"
+elastic_script = "/workspace/nixl/runtime/ep/tests/elastic/test_elastic_ep.py"
+num_processes_per_node = 4
+plan = "[[0,1,2,3,4,5,6,7], [4,5,6,7], [0,1,2,3,4,5,6,7]]"
+max_scaleout_ranks = 2
+max_scaleup_ranks = 8
+num_tokens = 128
+hidden = 7168
+num_topk = 8
+num_experts = 192
+dtype = "bf16"
+```
+
+Run with `cloudai run --system-config /path/to/system.toml --test-scenario /path/to/scenario.toml`.
+Prepare the shared image and update both paths for your environment before running.
+
+`num_processes_per_node` counts physical GPU slots. CloudAI assigns each distinct public rank to a reserved slot
+and retains that placement when the rank rejoins. The plan's union of ranks must fit in the allocation.
+Each phase is a nonempty list of distinct nonnegative public rank IDs. A list of JSON plan strings enables a parameter sweep.
+
+`max_scaleout_ranks` and `max_scaleup_ranks` declare capacity for NVLink domains and positions per domain.
+They must accommodate the physical placement; the driver discovers the mapping from public IDs to topology slots.
+When `max_scaleup_ranks` is zero, CloudAI derives it from the largest public rank ID and the declared domain count.
+`num_experts` is the total number of expert slots across the declared maximum world, including unused capacity.
+Additional `cmd_args` pass through as driver flags, with underscores converted to hyphens.
+
+CloudAI starts a coordinator supervisor on the first node, followed by supervisor batches on other GPU slots.
+The driver admits workers in public-rank order. New ranks may start before their first active phase.
+Workers remain alive across consecutive active phases, exit when they leave, and start fresh when they rejoin.
+CloudAI waits for the driver's admission and exit records before launching another batch on those slots.
+The coordinator's phase-readiness records open later admissions. `store_port` selects the shared coordinator port.
+
+Use container mounts and environment variables for cluster-specific setup. If `CUDA_VISIBLE_DEVICES` is supplied,
+its ordered device IDs select the GPU slots available to each node's supervisors.
+
+## Enable measurements
+
+Correctness runs need no timing flags. Set `benchmark = true` for CUDA-event dispatch, combine, and pair timings;
+set `kineto = true` for kernel timings. `perf_phases = "0,2"` enables both timing methods for those phases,
+in addition to any phases enabled by global flags. `skip_perf_test = true` suppresses event timings.
+`dtype` accepts `bf16`, `fp8`, and `nvfp4`; combine stays BF16.
+NVFP4 requires a compatible hidden dimension and tests packed payload transport.
+
+Event timings measure calls or pairs. Kernel timings can overlap and must not be summed as end-to-end latency.
+Copy and reduction epilogues remain separate measurements. Payload GB/s measures effective throughput;
+it is not physical NIC or NVLink bandwidth. This schema-v2 driver does not emit the older schema's transition-feed timings.
+
+## Read results
+
+Each run saves:
+
+- `nixl-ep-v2-launch-N.log`: driver and Slurm output from supervisor batch N.
+- `nixl-ep-v2-launches.json`: admitted workers, assigned node/GPU slots, PIDs, first phases, and supervisor exit statuses.
+- `nixl-ep-v2-results.json`: schema-v2 configuration, resolved plan, and per-rank phase results.
+- `nixl-ep-v2-exit-code.txt`: the orchestration exit status, including timeout or supervisor failure.
+- `nixl-ep-v2.csv`: correctness and measurements identified by phase, world rank, and direct/hybrid mode.
+
+CloudAI requires successful supervisor exits, all expected worker admissions and active phase records, and complete
+measurements for requested timing modes. Host IDs, GPU UUIDs, worker PIDs, graph capture phases, and retained graph IDs
+must agree with the launch manifest and worker lifetime. A success log marker or JSON file alone does not pass a run.
+The driver writes results after its workers exit; CloudAI additionally waits for all Slurm steps to finish.
+Assertions stay enabled in worker Python processes.
+
+The scenario time limit bounds orchestration; the default is ten minutes when no time limit is supplied.
+On failure or timeout, CloudAI terminates this run's remaining supervisor steps and preserves their logs.
+Slurm allocation deadlines also apply during initialization and metadata collection.
+
+The `nixl_ep_v2_comparison` scenario report produces comparison HTML using both standard renderers.
+Rows retain phase, public rank, and direct/hybrid mode; missing comparison samples remain missing.
+The `default` optimization metric is mean `pair_payload_gbps` over measured active rank/phase records.
+Correctness-only runs have no performance metric. Named metrics include `events.pair.avg_us`,
+`kineto.dispatch.us`, and `remote_payload_gbps`.
+See [reporting](/reporting) for scenario report configuration and regeneration.
+
+Semantic metric observations expose `phase`, `rank`, `execution_mode`, `backend`, and `operation` selectors
+for SOL and Pareto reports. Latency observations use microseconds.
+
+CloudAI checks declared capacity, observed topology consistency, and worker placement. Matching the driver's detected
+NVLink domains to the intended cluster topology remains part of cluster validation.
+
+## Command arguments
+
+<Markdown src="/generated/cloudai.workloads.nixl-ep-v2.nixl-ep-v2.nixlepv2cmdargs.mdx" />
+
+## Test definition
+
+<Markdown src="/generated/cloudai.workloads.nixl-ep-v2.nixl-ep-v2.nixlepv2testdefinition.mdx" />

@@ -67,6 +67,7 @@ each workload still requires its own software and resources.
 | `NeMoRun` | ✅ | — | — | — | — |
 | `NIXLBench` | ✅ | — | — | — | — |
 | `NixlEP` | ✅ | — | — | — | — |
+| `NixlEPV2` | ✅ | — | — | — | — |
 | `NIXLKVBench` | ✅ | — | — | — | — |
 | `NixlPerftest` | ✅ | — | — | — | — |
 | `OSUBench` | ✅ | — | — | — | — |
