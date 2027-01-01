@@ -131,6 +131,13 @@ class TestDefinition(BaseModel, ABC):
             "persists them in the trajectory output, and includes them in the trajectory cache key."
         ),
     )
+    cache_safe: bool = Field(
+        default=True,
+        description=(
+            "Whether the workload is deterministic: the same action and env_params always give the same result. "
+            "If False, CloudAIGymEnv executes every trial and never reuses the result of an equal one."
+        ),
+    )
 
     @property
     def cmd_args_dict(self) -> Dict[str, Union[str, List[str]]]:

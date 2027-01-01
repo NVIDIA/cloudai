@@ -247,6 +247,22 @@ def test_proposal_identical_to_a_running_trial_shares_its_result(system: Scripte
     assert started_together(system.events) == [[1, 3]]
 
 
+@pytest.mark.parametrize("max_parallelism", [1, 3], ids=["finished", "running"])
+@pytest.mark.parametrize(
+    ("cache_safe", "status", "submitted"), [(True, "cached", [1]), (False, "completed", [1, 2, 3])]
+)
+def test_duplicates_are_executed_again_unless_the_workload_is_cache_safe(
+    system: ScriptedSystem, max_parallelism: int, cache_safe: bool, status: str, submitted: list[int]
+) -> None:
+    env = probe_env(system, x=[1, 2], max_parallelism=max_parallelism, cache_safe=cache_safe)
+
+    results = env.evaluate_batch(enumerate([{"x": 1}] * 3, start=1))
+
+    assert [result.status for result in results] == ["completed", status, status]
+    assert [step for event, step in system.events if event == "submit"] == submitted
+    assert (env.get_cached_trajectory_result({"x": 1}, {}) is None) is not cache_safe
+
+
 def test_duplicate_of_a_running_trial_resets_the_rejection_counter(system: ScriptedSystem) -> None:
     env = probe_env(system, x=[1, 2, 3], max_parallelism=3, rejected_x=[2])
     env.max_consecutive_rejected_proposals = 2

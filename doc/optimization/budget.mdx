@@ -35,6 +35,9 @@ CloudAI keeps at most two trials outstanding, including queued jobs, and fills a
 remaining proposals. This setting limits concurrency; it does not reduce the number of candidates or their resource requirements.
 Constraint rejections and cached results take no execution slot. Duplicate proposals share an outstanding trial's result.
 
+If a workload can give different results for the same configuration, set `cache_safe = false` in its test definition.
+CloudAI then executes every proposal instead of reusing the result of an equal trial.
+
 Grid search supplies all combinations without waiting for measurements. Other agents decide how many proposals
 they can select before receiving feedback; an agent supplying one at a time still executes serially.
 See [Add an optimization agent](/extend/agent#evaluate-independent-proposals) for the batch interface.
