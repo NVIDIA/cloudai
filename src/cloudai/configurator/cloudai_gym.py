@@ -199,7 +199,8 @@ class CloudAIGymEnv(BaseGym):
                 (
                     number
                     for number, running in executing.items()
-                    if Trajectory.values_match(running.action, action)
+                    if test_run.test.cache_safe
+                    and Trajectory.values_match(running.action, action)
                     and Trajectory.values_match(running.env_params, env_params)
                 ),
                 None,
@@ -403,5 +404,7 @@ class CloudAIGymEnv(BaseGym):
         return self.trajectory.output_path
 
     def get_cached_trajectory_result(self, action: Any, env_params: dict[str, Any]) -> "pd.Series | None":
-        """Return the first trajectory row matching the action and environment parameters."""
+        """Return the first trajectory row matching the action and environment parameters, if it may be reused."""
+        if not self.test_run.test.cache_safe:
+            return None
         return self.trajectory.find(action=action, env_params=env_params)

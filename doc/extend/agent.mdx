@@ -69,6 +69,7 @@ flowchart TB
 ```
 
 Constraint rejections, cached outcomes, and duplicates of outstanding trials take no execution slot.
+If the workload sets `cache_safe = false`, duplicates are executed like any other proposal.
 As a job finishes, the environment records its outcome and pulls another proposal into the free slot.
 Feedback waits for the batch; trajectory rows follow completion order.
 See [Plan compute usage](/optimization/budget#run-independent-trials-in-parallel) for resource requirements.
